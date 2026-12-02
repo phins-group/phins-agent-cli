@@ -68,6 +68,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
     max_turns: PositiveInt.pipe(Schema.optional),
     max_tokens: PositiveInt.pipe(Schema.optional),
     max_duration_ms: PositiveInt.pipe(Schema.optional),
+    max_context_tokens: PositiveInt.pipe(Schema.optional),
+    max_output_tokens_total: PositiveInt.pipe(Schema.optional),
+    max_model_calls: PositiveInt.pipe(Schema.optional),
+    max_cost_usd_estimate: Schema.Number.check(Schema.isGreaterThan(0), Schema.isFinite()).pipe(Schema.optional),
   }).pipe(Schema.optional).annotate({
     description: "Finite safety limits per explicit run, including background and remote execution",
   }),

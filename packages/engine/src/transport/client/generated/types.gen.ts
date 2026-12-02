@@ -3819,7 +3819,7 @@ export type SessionRunOutcomeInterrupted = {
 };
 
 export type SessionRunFailure = SessionErrorUnknown & {
-  code?: "time-limit" | "token-limit" | "turn-limit" | "context-limit" | "checks-incomplete" | "runtime-error";
+  code?: "time-limit" | "token-limit" | "turn-limit" | "context-limit" | "checks-incomplete" | "context-overflow" | "checks-failed" | "edit-blocked" | "provider-error" | "policy-denied" | "runtime-error";
 };
 
 export type SessionRunOutcomeTerminalFailure = {

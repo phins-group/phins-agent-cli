@@ -30,6 +30,18 @@ test("mutation requires successful inspection, actionable plan and actual baseli
   flow.observe(check, testResult(1))
   expect(flow.before(edit)).toBeUndefined()
 })
+
+test("a Folder without reviewed commands still requires inspection and a plan", () => {
+  const flow = make([], 3, undefined, true, true)
+  expect(flow.before(edit)).toContain("Read")
+  flow.observe(read, okay)
+  expect(flow.before(edit)).toContain("todowrite")
+  flow.observe(plan, { type: "json", value: { todos: [{ content: "Repair" }] } })
+  expect(flow.before(edit)).toBeUndefined()
+  flow.observe(edit, okay)
+  expect(() => flow.finish()).not.toThrow()
+  expect(flow.summary().testStatus).toBe("not-passed")
+})
 test("failed edit is not a mutation; failures permit only bounded corrections", () => {
   const flow = ready(1)
   flow.observe(edit, { type: "error", value: "denied" })

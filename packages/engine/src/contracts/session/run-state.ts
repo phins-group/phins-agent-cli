@@ -44,6 +44,11 @@ export const FailureCode = Schema.Literals([
   "turn-limit",
   "context-limit",
   "checks-incomplete",
+  "context-overflow",
+  "checks-failed",
+  "edit-blocked",
+  "provider-error",
+  "policy-denied",
   "runtime-error",
 ])
 export type FailureCode = typeof FailureCode.Type

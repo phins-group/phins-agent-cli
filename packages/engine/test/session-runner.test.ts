@@ -1140,17 +1140,17 @@ describe("SessionRunnerLLM", () => {
       expect(events.at(-1)?.data).toMatchObject({
         outcome: {
           type: "terminal-failure",
-          error: { type: "unknown", code: "runtime-error", message: "attempt three" },
+          error: { type: "unknown", code: "provider-error", message: "attempt three" },
         },
       })
       expect(yield* store.runState(sessionID)).toMatchObject({
         status: "terminal-failure",
-        error: { type: "unknown", code: "runtime-error", message: "attempt three" },
+        error: { type: "unknown", code: "provider-error", message: "attempt three" },
       })
     }),
   )
 
-  it.effect("persists the token limit as a run failure code before inference", () =>
+  for (const v2 of [false, true]) it.effect(`persists the token limit as a run failure code before inference (${v2 ? "v2" : "legacy"})`, () =>
     Effect.gen(function* () {
       yield* setup
       requests.length = 0
@@ -1161,7 +1161,7 @@ describe("SessionRunnerLLM", () => {
         resume: false,
       })
       const exit = yield* session.resume(sessionID).pipe(
-        Effect.provideService(RunBudget.Active, RunBudget.createRunBudget({ max_tokens: 1 })),
+        Effect.provideService(RunBudget.Active, RunBudget.createRunBudget(v2 ? { max_context_tokens: 1 } : { max_tokens: 1 })),
         Effect.exit,
       )
 
@@ -2221,7 +2221,7 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("automatically compacts into a completed summary and retained recent turn", () =>
+  for (const v2 of [false, true]) it.effect(`automatically compacts into a completed summary and retained recent turn (${v2 ? "v2" : "legacy"})`, () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionManager.Service
@@ -2233,7 +2233,9 @@ describe("SessionRunnerLLM", () => {
       })
       yield* session.resume(sessionID)
 
-      currentModel = compactModel
+      currentModel = v2 ? Model.update(compactModel, {
+        route: OpenAIChat.route.with({ limits: { context: 20_000, output: 50 } }),
+      }) : compactModel
       requests.length = 0
       responses = [
         fragmentFixture("text", "text-summary", ["## Goal\n- Preserve the task"]).completeEvents,
@@ -2244,11 +2246,17 @@ describe("SessionRunnerLLM", () => {
         prompt: Prompt.make({ text: "Recent exact request ".repeat(180) }),
         resume: false,
       })
-      yield* session.resume(sessionID)
+      const resume = () => v2
+        ? session.resume(sessionID).pipe(Effect.provideService(RunBudget.Active, RunBudget.createRunBudget({
+          max_context_tokens: 4_000, max_model_calls: 2,
+        })))
+        : session.resume(sessionID)
+      yield* resume()
 
       expect(requests).toHaveLength(2)
       expect(userTexts(requests[0])[0]).toContain("## Goal")
       expect((yield* durableRunEvents(sessionID)).at(-1)?.data).toMatchObject({
+        outcome: { type: "idle" },
         telemetry: { modelCalls: 2, compactions: 1 },
       })
       expect(userTexts(requests[1])).toHaveLength(1)
@@ -2273,7 +2281,7 @@ describe("SessionRunnerLLM", () => {
         prompt: Prompt.make({ text: "Newest exact request ".repeat(180) }),
         resume: false,
       })
-      yield* session.resume(sessionID)
+      yield* resume()
 
       expect(requests).toHaveLength(2)
       expect(userTexts(requests[0])[0]).toContain(
@@ -2346,6 +2354,9 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(3)
+      expect((yield* durableRunEvents(sessionID)).at(-1)?.data).toMatchObject({
+        outcome: { type: "terminal-failure", error: { code: "context-overflow", message: "prompt too long" } },
+      })
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "compaction" },
         {
@@ -6279,6 +6290,9 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(1)
+      expect((yield* durableRunEvents(sessionID)).at(-1)?.data).toMatchObject({
+        outcome: { type: "terminal-failure", error: { code: "provider-error", message: "Provider unavailable" } },
+      })
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "user", text: "Fail durably" },
         {

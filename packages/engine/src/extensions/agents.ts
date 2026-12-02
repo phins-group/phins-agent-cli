@@ -7,10 +7,9 @@ import { AgentRegistry } from "../agents/registry"
 import { AppPaths } from "../runtime/paths"
 import { Location } from "../workspace/location"
 import { PermissionPolicy } from "../security/permissions/service"
+import BUILD_SYSTEM from "./prompts/build.v2.md" with { type: "text" }
 
 const TRUNCATION_GLOB = path.join(AppPaths.directories.data, "tool-output", "*")
-const BUILD_SYSTEM =
-  "You are an AI coding agent. Help the user accomplish software engineering tasks by inspecting the workspace, making targeted changes, and using tools according to the configured permissions."
 
 const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 

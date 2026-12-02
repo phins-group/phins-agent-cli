@@ -4,8 +4,9 @@ import { normalize } from "node:path"
 import type { ToolCall, ToolResultValue } from "../../inference/api"
 import * as LocalPolicy from "../../security/launcher-policy"
 import { interactiveProfile } from "../../security/profiles/interactive"
-export const enabled = !interactiveProfile && !LocalPolicy.localProjectEditing
-  && (LocalPolicy.enabled || process.env.PHINS_CODING_WORKFLOW === "1")
+const v2 = !interactiveProfile && process.env.PHINS_CODING_WORKFLOW_V2 === "1"
+export const enabled = v2 || (!interactiveProfile && !LocalPolicy.localProjectEditing
+  && (LocalPolicy.enabled || process.env.PHINS_CODING_WORKFLOW === "1"))
 export const maximum = Number(process.env.PHINS_MAX_CORRECTIONS ?? 3)
 const mutation = new Set(["edit", "write", "apply_patch"])
 const record = (value: unknown): Record<string, unknown> =>
@@ -30,7 +31,11 @@ export class IncompleteChecks extends Error {
   }
 }
 
-export function make(checks: readonly string[], maxCorrections = 3, checkpoint?: State, safe = LocalPolicy.enabled) {
+export class EditBlocked extends Error {
+  constructor() { super("Read the affected files again before changing code.") }
+}
+
+export function make(checks: readonly string[], maxCorrections = 3, checkpoint?: State, safe = LocalPolicy.enabled, optionalChecks = false) {
   if (!Number.isSafeInteger(maxCorrections) || maxCorrections < 0 || maxCorrections > 10)
     throw new Error("Correction limit must be an integer from 0 to 10")
   const state = checkpoint === undefined ? undefined : Schema.decodeUnknownSync(State)(checkpoint)
@@ -56,7 +61,7 @@ export function make(checks: readonly string[], maxCorrections = 3, checkpoint?:
       if (target && staleReads.has(target)) return `Read ${JSON.stringify(target)} again before changing it.`
       if (!target && staleReads.size) return `Read these files again before changing code: ${JSON.stringify([...staleReads])}.`
       if (!planned) return "Use todowrite to record an actionable plan before changing code."
-      if (!checks.length) return "No reviewed verification command is configured; stop and report the missing check."
+      if (!checks.length && !optionalChecks) return "No reviewed verification command is configured; stop and report the missing check."
       if (checks.some((check) => !baselines.has(check))) return "Run every reviewed test command before editing to record the baseline."
       if (awaitingCorrection && corrections >= maxCorrections) return "Correction allowance exhausted; report the remaining failure without further edits."
     },
@@ -117,11 +122,14 @@ export function make(checks: readonly string[], maxCorrections = 3, checkpoint?:
         ...(staleReads.size ? { staleReads: [...staleReads] } : {}) }
     },
     finish() {
-      if (epoch > 0 && (!checks.length || checks.some((check) => !passed.has(check))))
+      if (v2 && staleReads.size) throw new EditBlocked()
+      if (epoch > 0 && ((!checks.length && !optionalChecks) || checks.some((check) => !passed.has(check))))
         throw new IncompleteChecks()
     },
     instruction() {
-      return "Coding workflow: inspect source, record todowrite plan, run baseline checks, edit, rerun checks and correct failures within the limit. " +
+      return (optionalChecks && !checks.length
+        ? "Coding workflow: inspect source, record a plan with todowrite, edit, and report that no reviewed check is configured. "
+        : "Coding workflow: inspect source, record todowrite plan, run baseline checks, edit, rerun checks and correct failures within the limit. ") +
         "Use structured tool calls for actions. Use read directly for known project-relative file paths and make the smallest exact edit. " +
         "A model statement is not test evidence. Passing agent-run checks is not independent verification. " +
         `Reviewed checks: ${JSON.stringify(checks)}. Completed state: ${JSON.stringify(this.summary())}`
@@ -133,6 +141,7 @@ export const wrap = <A, E, R>(work: Effect.Effect<A, E, R>, restored?: ReturnTyp
   !enabled && !restored ? work : Effect.suspend(() => {
     // Only the owning job supplies a durable workflow. Foreground drains retain
     // their own workflow even when nested beneath another coding session.
-    const workflow = restored ?? make(LocalPolicy.commands(), maximum)
+    const workflow = restored ?? make(LocalPolicy.commands(), maximum, undefined, LocalPolicy.enabled,
+      v2 && LocalPolicy.localProjectEditing)
     return work.pipe(Effect.tap(() => Effect.sync(() => workflow.finish())), Effect.provideService(Active, workflow))
   })

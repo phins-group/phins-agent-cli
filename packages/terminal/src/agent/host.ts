@@ -166,7 +166,7 @@ async function projectRuntime(
             protocol: "phins.agent-runtime.v1",
             version: InstallationVersion,
             contract: 3,
-            capabilities: ["stop-reason-codes", "run-telemetry"],
+            capabilities: ["stop-reason-codes", "run-telemetry", "budget-v2", "build-prompt-v2", "coding-workflow-v2"],
             id,
             directory,
             mode: input.mode,

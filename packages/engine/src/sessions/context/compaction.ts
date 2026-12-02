@@ -71,7 +71,7 @@ type Dependencies = {
 type Input = {
   readonly sessionID: SessionSchema.ID
   readonly entries: readonly Entry[]
-  readonly model: Model
+  readonly model: Model & { readonly cost?: RunBudget.Prices }
   readonly request: LLMRequest
 }
 
@@ -192,7 +192,8 @@ export const make = (dependencies: Dependencies) => {
   const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, reason: "auto" | "manual") {
     const unavailable = (message: string) =>
       reason === "manual" ? Effect.fail(new FailedError({ message })) : Effect.succeed(false)
-    const context = input.model.route.defaults.limits?.context
+    const budget = yield* RunBudget.Active
+    const context = contextLimit(input.model, budget?.limits.max_context_tokens)
     if (reason === "auto" && (context === undefined || context <= 0)) return false
     const output = outputLimit(input.request)
     const explicitRetention = reason === "manual" || config.buffer !== undefined
@@ -221,13 +222,14 @@ export const make = (dependencies: Dependencies) => {
       previousSummary: previousSummary?.type === "compaction" ? previousSummary.summary : undefined,
       context: [previousSummary?.type === "compaction" ? previousSummary.recent : "", selected.head].filter(Boolean),
     })
-    const summaryRequest = LLM.request({
+    const originalSummary = LLM.request({
       model: input.model,
       messages: [Message.user(summaryPrompt)],
       tools: [],
       generation: { maxTokens: summaryOutput },
     })
-    if (context !== undefined && context > 0 && estimateRequest(summaryRequest, charactersPerToken) > context - summaryOutput)
+    const summaryRequest = budget?.limitRequest(originalSummary) ?? originalSummary
+    if (context !== undefined && context > 0 && estimateRequest(summaryRequest, charactersPerToken) > context - outputLimit(summaryRequest))
       return yield* unavailable("Conversation exceeds the model's summary context limit")
     const messageID = SessionMessage.ID.create()
     yield* dependencies.events.publish(SessionEvent.Compaction.Started, {
@@ -239,8 +241,7 @@ export const make = (dependencies: Dependencies) => {
 
     const chunks: string[] = []
     let failed = false
-    const budget = yield* RunBudget.Active
-    yield* Effect.sync(() => budget?.attempt(summaryRequest))
+    yield* Effect.sync(() => budget?.attempt(summaryRequest, input.model.cost))
     const summarized = yield* dependencies.llm
       .stream(summaryRequest)
       .pipe(
@@ -249,6 +250,7 @@ export const make = (dependencies: Dependencies) => {
           if (LLMEvent.is.providerError(event)) failed = true
           if (LLMEvent.is.textDelta(event)) chunks.push(event.text)
         })),
+        Effect.tap(() => Effect.sync(() => budget?.complete())),
         Effect.as(true),
         Effect.catchTag("LLM.Error", (error) => (reason === "auto" ? Effect.succeed(false) : Effect.fail(error))),
       )
@@ -275,7 +277,8 @@ export const make = (dependencies: Dependencies) => {
   )
   const compactIfNeeded = Effect.fn("SessionCompaction.compactIfNeeded")(function* (input: Input) {
     if (!config.auto) return false
-    const context = input.model.route.defaults.limits?.context
+    const budget = yield* RunBudget.Active
+    const context = contextLimit(input.model, budget?.limits.max_context_tokens)
     if (context === undefined || context <= 0) return false
     const charactersPerToken = config.buffer === undefined ? CHARS_PER_TOKEN : 4
     if (estimateRequest(input.request, charactersPerToken) <= inputLimit(context, outputLimit(input.request), config.buffer)) return false
@@ -285,10 +288,15 @@ export const make = (dependencies: Dependencies) => {
     compact: (input: Input) => compact(input, "manual"),
     compactIfNeeded,
     compactAfterOverflow,
-    fitsContext: (request: LLMRequest) => {
-      const context = request.model.route.defaults.limits?.context
+    fitsContext: (request: LLMRequest, maximum?: number) => {
+      const context = contextLimit(request.model, maximum)
       const charactersPerToken = config.buffer === undefined ? CHARS_PER_TOKEN : 4
       return !context || estimateRequest(request, charactersPerToken) + outputLimit(request) <= context
     },
   }
+}
+
+function contextLimit(model: Model, maximum?: number) {
+  const catalog = model.route.defaults.limits?.context
+  return maximum === undefined ? catalog : Math.min(catalog && catalog > 0 ? catalog : Infinity, maximum)
 }

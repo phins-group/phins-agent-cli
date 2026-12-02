@@ -59,6 +59,7 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
         PHINS_DB: path.join(home, "runtime.db"), PHINS_CHANNEL: "local",
         PHINS_DISABLE_MODELS_FETCH: "true",
         PHINS_CODING_WORKFLOW: "1", PHINS_ALLOWED_COMMANDS: JSON.stringify([testCommand]), PHINS_DISABLE_AUTOUPDATE: "true",
+        ...(process.env.PHINS_FIXTURE_WORKFLOW_V2 === "1" ? { PHINS_CODING_WORKFLOW_V2: "1" } : {}),
         ...(process.env.PHINS_TEST_OS_SANDBOX === "1" ? { PHINS_SAFE_MODE: "1", PHINS_PROTECTED_PATHS: '["test"]' } : {}),
         PHINS_REDUCED_MOTION: "true", PHINS_MODELS_PATH: path.join(home, "models.json"),
         NEBIUS_API_KEY: fixtureKey,
@@ -273,6 +274,10 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
               expect(receipt?.verdict).toBe("failed")
               expect(receipt?.subject_snapshot).toMatch(/^[a-f0-9]{40,64}$/)
               expect(JSON.parse(receipt!.checks)[0]).toMatchObject({ status: "failed", exitCode: 1 })
+              const run = db.query<{ data: string }, []>(
+                "SELECT data FROM event WHERE type = 'session.next.run.settled.1' ORDER BY seq DESC LIMIT 1",
+              ).get()
+              expect(JSON.parse(run!.data).outcome).toMatchObject({ type: "terminal-failure", error: { code: "checks-failed" } })
             } finally { db.close() }
             return
           }

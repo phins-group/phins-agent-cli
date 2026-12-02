@@ -81,6 +81,7 @@ const SECURITY_SIGNAL_PATTERN = /\b(security|vulnerab|exploit|secret|credential|
 const DOOM_LOOP_THRESHOLD = 3
 
 class ContextLimitExceeded extends Error {}
+class ChecksFailed extends Error {}
 
 type DoomLoopTail = {
   readonly name: string
@@ -300,6 +301,7 @@ export const layer = Layer.effectContext(
     const newTelemetry = () => {
       const counters = { modelCalls: 0, inputTokensCumulative: 0, maxContextTokens: 0, editFailures: 0, compactions: 0 }
       return {
+        failure: undefined as SessionRunState.TerminalFailureOutcome | undefined,
         counters,
         call(estimate: number) {
           counters.modelCalls++
@@ -323,7 +325,10 @@ export const layer = Layer.effectContext(
             Effect.gen(function* () {
               const owner = yield* NativeOwner
               const budget = yield* RunBudget.Active
-              const estimate = yield* Effect.sync(() => budget?.attempt(request))
+              // Compaction owns the budget v2 reservation and charge for its summary stream.
+              const estimate = yield* Effect.sync(() => budget?.v2
+                ? RunBudget.estimateInputTokens(request)
+                : budget?.attempt(request))
               if (owner) {
                 yield* owner.check
                 yield* CommandProvider.check(owner.target.sessionID, request).pipe(Effect.orDie)
@@ -331,7 +336,9 @@ export const layer = Layer.effectContext(
               const job = yield* JobContext.Current
               const telemetry = yield* Telemetry
               if (estimate !== undefined) telemetry?.call(estimate)
-              return llm.stream(request).pipe(Stream.tap((event) => Effect.sync(() => budget?.observe(event))
+              return llm.stream(request).pipe(Stream.tap((event) => Effect.sync(() => {
+                if (!budget?.v2) budget?.observe(event)
+              })
                 .pipe(Effect.andThen(job?.observe(event) ?? Effect.void))))
             }),
           ),
@@ -387,7 +394,7 @@ export const layer = Layer.effectContext(
           captureSnapshot: snapshots.captureVerification,
         }).pipe(Effect.provideService(VerificationSettlementPublisher.Service, verificationSettlements))
         if (recorded?.verdict !== "passed")
-          return yield* Effect.die(new Error(`Independent checks did not pass: ${recorded?.verdict ?? "unavailable"}`))
+          return yield* Effect.die(new ChecksFailed(`Independent checks did not pass: ${recorded?.verdict ?? "unavailable"}`))
       })
     })
 
@@ -627,8 +634,18 @@ export const layer = Layer.effectContext(
         code = ({ time: "time-limit", tokens: "token-limit", turns: "turn-limit" } as const)[failure.reason]
       } else if (failure instanceof CodingWorkflow.IncompleteChecks) {
         code = "checks-incomplete"
-      } else if (failure instanceof ContextLimitExceeded || isContextOverflowFailure(failure)) {
+      } else if (failure instanceof CodingWorkflow.EditBlocked) {
+        code = "edit-blocked"
+      } else if (failure instanceof ChecksFailed) {
+        code = "checks-failed"
+      } else if (failure instanceof PermissionPolicy.DeniedError) {
+        code = "policy-denied"
+      } else if (failure instanceof ContextLimitExceeded) {
         code = "context-limit"
+      } else if (isContextOverflowFailure(failure)) {
+        code = "context-overflow"
+      } else if (failure instanceof LLMError) {
+        code = "provider-error"
       }
       return {
         type: "terminal-failure",
@@ -761,12 +778,14 @@ export const layer = Layer.effectContext(
         messages: selectContext(toLLMMessages(context, model)).messages,
         tools: definitions,
       })
-      const request = withWorkspaceRoutingMetadata(baseRequest, {
+      const budget = yield* RunBudget.Active
+      const routedRequest = withWorkspaceRoutingMetadata(baseRequest, {
         session,
         agent,
         contextSize: context.length,
         toolCount: definitions.length,
       })
+      const request = budget?.limitRequest(routedRequest) ?? routedRequest
       yield* authorizeTurn(session.id, runID)
       if (native) yield* CommandProvider.check(sessionID, request).pipe(Effect.orDie)
       const telemetry = yield* Telemetry
@@ -781,8 +800,11 @@ export const layer = Layer.effectContext(
         if (telemetry) telemetry.counters.compactions++
         return yield* Effect.die(continueAfterCompaction(currentStep))
       }
-      if (compacted && !compaction.fitsContext(request))
+      if (compacted && !compaction.fitsContext(request, budget?.limits.max_context_tokens)) {
+        if (budget?.limits.max_context_tokens !== undefined && compaction.fitsContext(request))
+          return yield* Effect.die(new RunBudget.RunBudgetExceeded("tokens"))
         return yield* Effect.die(new ContextLimitExceeded("Compacted request exceeds the model context"))
+      }
       yield* checkNative(session.id, runID)
       const startSnapshot = job ? undefined : yield* native ? snapshots.captureObservation() : snapshots.capture()
       yield* authorizeTurn(session.id, runID)
@@ -801,15 +823,15 @@ export const layer = Layer.effectContext(
         withPublication(publisher.publish(event, outputPaths))
       let overflowFailure: ProviderErrorEvent | undefined
       let providerFailureMessage: string | undefined
+      let providerFailureCode: "provider-error" | "context-overflow" = "provider-error"
       // F5-F6/7: mỗi event được persist tuần tự; tool execute có thể chạy song song.
-      const budget = yield* RunBudget.Active
-      const estimate = yield* Effect.sync(() => budget?.attempt(request))
+      const estimate = yield* Effect.sync(() => budget?.attempt(request, model.cost))
       if (estimate !== undefined) telemetry?.call(estimate)
       const providerStream = llm
         .stream(request, {
           retryPolicy: RequestExecutor.RetryPolicy.default,
           onRetry: (notice) =>
-            Effect.sync(() => budget?.attempt(request)).pipe(
+            Effect.sync(() => budget?.attempt(request, model.cost)).pipe(
               Effect.tap(() => checkNative(session.id, runID)),
               Effect.tap((estimate) => Effect.sync(() => {
                 if (estimate !== undefined) telemetry?.call(estimate)
@@ -840,6 +862,7 @@ export const layer = Layer.effectContext(
                 return yield* Effect.die(new SessionInputOrigin.UnavailableError({ sessionID }))
               if (LLMEvent.is.providerError(event)) {
                 providerFailureMessage = event.message
+                if (isContextOverflowFailure(event)) providerFailureCode = "context-overflow"
                 if (isContextOverflowFailure(event) && !publisher.hasAssistantStarted()) {
                   overflowFailure = event
                   return
@@ -914,23 +937,26 @@ export const layer = Layer.effectContext(
                     },
                   })
                   .pipe(
-                    Effect.as<string | undefined>(undefined),
+                    Effect.as<{ message: string; denied: boolean } | undefined>(undefined),
                     Effect.catch((error) => {
                       if (error instanceof PermissionPolicy.CorrectedError)
-                        return Effect.succeed(`Repeated identical tool call rejected: ${error.feedback}`)
+                        return Effect.succeed({ message: `Repeated identical tool call rejected: ${error.feedback}`, denied: false })
                       if (error instanceof PermissionPolicy.DeniedError)
-                        return Effect.succeed(`Repeated identical tool call denied: ${event.name}`)
+                        return Effect.succeed({ message: `Repeated identical tool call denied: ${event.name}`, denied: true })
                       if (error instanceof PermissionPolicy.RejectedError)
-                        return Effect.succeed(`Repeated identical tool call rejected: ${event.name}`)
+                        return Effect.succeed({ message: `Repeated identical tool call rejected: ${event.name}`, denied: false })
                       return Effect.die(error)
                     }),
                   )
                 if (blocked) {
+                  if (telemetry && blocked.denied) telemetry.failure = { type: "terminal-failure", error: {
+                    type: "unknown", code: "policy-denied", message: boundedTerminalMessage(blocked.message),
+                  } }
                   turnBlocked = {
-                    message: blocked,
+                    message: blocked.message,
                     rejected: {
                       callID: event.id,
-                      result: { type: "error", value: blocked },
+                      result: { type: "error", value: blocked.message },
                     },
                   }
                   return
@@ -978,6 +1004,7 @@ export const layer = Layer.effectContext(
             () => turnBlocked !== undefined || overflowFailure !== undefined || publisher.hasProviderError(),
           ),
           Stream.runDrain,
+          Effect.tap(() => Effect.sync(() => budget?.complete())),
           Effect.ensuring(withPublication(publisher.flush())),
         )
 
@@ -1041,6 +1068,9 @@ export const layer = Layer.effectContext(
           if (publisher.hasProviderError()) {
             yield* FiberSet.clear(toolFibers)
             const stepMessage = providerFailureMessage ?? "Provider failed"
+            if (telemetry) telemetry.failure = { type: "terminal-failure", error: {
+              type: "unknown", code: providerFailureCode, message: boundedTerminalMessage(stepMessage),
+            } }
             const terminalization = withPublication(
               publisher.failTurnAtomically({
                 stepMessage,
@@ -1403,7 +1433,7 @@ export const layer = Layer.effectContext(
               orElse: () => Effect.die(new RunBudget.RunBudgetExceeded("time")) }),
           )).pipe(Effect.exit)
           const outcome: SessionRunState.Outcome = Exit.isSuccess(drainExit)
-            ? { type: "idle" }
+            ? telemetry.failure ?? { type: "idle" }
             : Cause.hasInterruptsOnly(drainExit.cause)
               ? { type: "interrupted" }
               : terminalFailure(drainExit.cause)
@@ -1505,7 +1535,7 @@ export const layer = Layer.effectContext(
           orElse: () => Effect.die(new RunBudget.RunBudgetExceeded("time")) }), Effect.interruptible, Effect.exit,
       )
       const outcome: SessionRunState.Outcome = Exit.isSuccess(exit)
-        ? { type: "idle" }
+        ? telemetry.failure ?? { type: "idle" }
         : Cause.hasInterruptsOnly(exit.cause)
           ? { type: "interrupted" }
           : terminalFailure(exit.cause)

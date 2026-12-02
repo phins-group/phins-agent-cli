@@ -173,12 +173,19 @@ async function replayRun(request: HostRequest,
 
 test.each(["empty", "existing"])("selected project edits %s directories with the local file boundary", async (kind) => {
   const present = kind === "existing"
+  const budgetV2 = process.env.PHINS_FIXTURE_BUDGET_V2 === "1"
+  const workflowV2 = process.env.PHINS_FIXTURE_WORKFLOW_V2 === "1"
   const started = performance.now()
   const providerStarted = Promise.withResolvers<void>()
   const releaseFirstCall = Promise.withResolvers<void>()
   const calls = [
     present ? { name: "read", args: { path: "src/value.txt" } } : { name: "read", args: { path: "." } },
+    ...(workflowV2 ? [
+      { name: "write", args: { path: "premature.txt", content: "must be blocked" } },
+      { name: "todowrite", args: { todos: [{ content: "Update the fixture", status: "in_progress", priority: "medium" }] } },
+    ] : []),
     ...(present ? [{ name: "edit", args: { path: "src/value.txt", oldString: "missing text", newString: "after" } }] : []),
+    ...(workflowV2 && present ? [{ name: "read", args: { path: "src/value.txt" } }] : []),
     present ? { name: "edit", args: { path: "src/value.txt", oldString: "before", newString: "after" } }
       : { name: "write", args: { path: "src/value.txt", content: "created" } },
     { name: "read", args: { path: "../outside.txt" } },
@@ -195,8 +202,14 @@ test.each(["empty", "existing"])("selected project edits %s directories with the
     observedCalls++
     try {
       const body = await request.json() as {
+        max_tokens?: number
         tools: { function: { name: string } }[]
         messages: { role: string; content: string }[]
+      }
+      if (budgetV2) expect(body.max_tokens).toBe(512)
+      if (workflowV2) {
+        expect(JSON.stringify(body.messages)).toContain("Plan the smallest complete change")
+        expect(JSON.stringify(body.messages)).toContain("Work in the selected project directory")
       }
       const advertised = body.tools.map(tool => tool.function.name)
       expect(advertised).toContain("read")
@@ -232,7 +245,7 @@ test.each(["empty", "existing"])("selected project edits %s directories with the
         protocol: "phins.agent-runtime.v1", id: generation, localProjectEditing: true, targetedSteer: true,
       })
       if (!process.env.PHINS_CONTRACT_BINARY) expect(status).toMatchObject({
-        version: "local", contract: 3, capabilities: ["stop-reason-codes", "run-telemetry"],
+        version: "local", contract: 3, capabilities: ["stop-reason-codes", "run-telemetry", "budget-v2", "build-prompt-v2", "coding-workflow-v2"],
       })
       const owner = await (await request("/api/agent/client/open", { kind: "headless" })).json()
       const created = await request("/api/session", { location: { directory } }, owner.clientID)
@@ -278,11 +291,16 @@ test.each(["empty", "existing"])("selected project edits %s directories with the
       expect(run?.status).toBe("idle")
       expect(JSON.stringify(snapshot?.messages.data)).toContain("File work finished")
       if (present) expect(outputs[0]).toContain("before")
-      if (present) expect(outputs[1]).toContain("oldString")
+      if (present) expect(outputs[workflowV2 ? 3 : 1]).toContain("oldString")
+      if (workflowV2) {
+        expect(outputs[1]).toContain("todowrite")
+        expect(await Bun.file(path.join(directory, "premature.txt")).exists()).toBe(false)
+      }
       expect(await readFile(path.join(directory, "src/value.txt"), "utf8")).toBe(present ? "after" : "created")
       expect(await readFile(path.join(home, "outside.txt"), "utf8")).toBe("outside fixture")
-      const denied = outputs.slice(present ? 3 : 2)
-      expect(denied).toHaveLength(calls.length - (present ? 3 : 2))
+      const firstDenied = (present ? 3 : 2) + (workflowV2 ? present ? 3 : 2 : 0)
+      const denied = outputs.slice(firstDenied)
+      expect(denied).toHaveLength(calls.length - firstDenied)
       expect(JSON.stringify(denied)).not.toContain("outside fixture")
       expect(JSON.stringify(denied)).not.toContain("private fixture")
       expect(observedCalls).toBe(calls.length + 1)
@@ -316,13 +334,16 @@ test.each(["empty", "existing"])("selected project edits %s directories with the
       }
       await writeFile(config, JSON.stringify({
         model: "orbit/fixture", autoupdate: false, share: "disabled", snapshots: false,
-        run_budget: { max_turns: 28, max_tokens: 120_000, max_duration_ms: 420_000 },
-        agents: { build: { system: "Work in the selected project directory. Shell and build commands are unavailable to your file tools." } },
+        run_budget: budgetV2
+          ? { max_model_calls: 28, max_context_tokens: 32_768, max_output_tokens_total: 4_096, max_duration_ms: 420_000 }
+          : { max_turns: 28, max_tokens: 120_000, max_duration_ms: 420_000 },
+        agents: { build: { [workflowV2 ? "system_append" : "system"]:
+          "Work in the selected project directory. Shell and build commands are unavailable to your file tools." } },
         permissions: [{ action: "*", resource: "*", effect: "deny" },
           ...["read", "edit", "write", "glob", "grep", "todowrite", "todoread"].map(action => ({ action, resource: "*", effect: "allow" }))],
         providers: { orbit: {
           api: { type: "aisdk", package: "@ai-sdk/openai-compatible", url: `${server.url}v1` },
-          request: { body: { temperature: 0, max_tokens: 512 } },
+          request: { body: { temperature: 0, ...(budgetV2 ? {} : { max_tokens: 512 }) } },
           models: { fixture: {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             limit: { context: 32768, output: 512 },
@@ -333,6 +354,7 @@ test.each(["empty", "existing"])("selected project edits %s directories with the
         PHINS_CONFIG: config, PHINS_SAFE_MODE: "1", PHINS_LOCAL_PROJECT_ROOT: directory,
         PHINS_LOCAL_HOME: home, PHINS_CONFIG_DIR: path.join(home, "config"),
         PHINS_DISABLE_PROJECT_CONFIG: "1", PHINS_DISABLE_AUTOUPDATE: "true",
+        ...(workflowV2 ? { PHINS_CODING_WORKFLOW_V2: "1" } : {}),
       }
     })
   } finally {

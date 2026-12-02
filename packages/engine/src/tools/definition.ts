@@ -62,6 +62,7 @@ type Config<
 type Runtime = {
   readonly parallel: boolean
   readonly originAware?: boolean
+  readonly jobAware?: boolean
   readonly permission?: string
   readonly definition: (name: string) => ToolDefinition
   readonly settle: (
@@ -176,6 +177,16 @@ export const withOriginPermission = <
 
 export const originAware = (tool: AnyTool) =>
   runtimeOf(tool).originAware === true
+
+/** Internal declaration for leaves that enforce a job grant before every effect. */
+export const withJobPermission = <Input extends SchemaType<any>, Output extends SchemaType<any>>(
+  tool: Definition<Input, Output>,
+) => {
+  const decorated = Object.freeze({}) as Definition<Input, Output>
+  runtimes.set(decorated, { ...runtimeOf(tool), jobAware: true })
+  return decorated
+}
+export const jobAware = (tool: AnyTool) => runtimeOf(tool).jobAware === true
 
 export const permission = (tool: AnyTool, name: string) =>
   runtimeOf(tool).permission ?? name

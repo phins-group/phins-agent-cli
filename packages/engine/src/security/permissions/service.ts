@@ -17,6 +17,7 @@ import { Wildcard } from "../../shared/wildcard"
 import { PermissionSaved } from "./saved"
 import { PermissionOrigin } from "./origin"
 import * as Delegation from "./delegation"
+import { JobContext } from "../../jobs/context"
 
 export { Effect, Rule, Ruleset } from "../../contracts/security/permission"
 const missingAgentPermissions: Permission.Ruleset = [
@@ -308,6 +309,11 @@ export const layer = Layer.effect(
     ) {
       const origin = yield* PermissionOrigin.capture
       const result = yield* evaluateInput(input, origin)
+      const job = yield* JobContext.Current
+      if (job) {
+        yield* job.authorize(input, result.effect)
+        return { id: input.id ?? ID.create(), effect: "allow" as const }
+      }
       const value = request(input)
       if (result.effect === "ask") yield* create(value, input.agent, origin)
       return { id: value.id, effect: result.effect }
@@ -321,6 +327,8 @@ export const layer = Layer.effect(
             const result = yield* origin.length
               ? restore(evaluateInput(input, origin))
               : evaluateInput(input, origin)
+            const job = yield* JobContext.Current
+            if (job) return yield* restore(job.authorize(input, result.effect))
             if (result.effect === "deny") {
               return yield* new DeniedError({
                 rules: relevant(input, result.rules),

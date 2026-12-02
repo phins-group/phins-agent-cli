@@ -116,7 +116,13 @@ pnpm cli ask "Inspect this repository and explain its test command" --project /a
 
 The release CLI also supports `phins uninstall`; `--all` additionally removes the default profile after confirmation. See [Uninstall](docs/QUICKSTART.md#uninstall).
 
-Inside TUI: `/models`, `/new`, `/sessions`, `/compact`, `/setup`, `/help`, `/exit`. Credentials are stored locally, **not in an encrypted OS keychain**. Source runs isolate state beneath `.local/home` (overridable using `PHINS_LOCAL_HOME`). Keep credentials outside the project under review.
+Inside TUI: `/models`, `/new`, `/sessions`, `/compact`, `/setup`, `/help`, `/exit`.
+`/profile` manages permission profiles and pinned workspace defaults; `/job`
+starts background work and `/jobs` reviews status and approvals. See the
+[profile guide](docs/PERMISSION_PROFILES.md) and [job guide](docs/JOB_ADMISSION.md)
+for the local source scope, qualified macOS/Linux environments and OS requirements.
+
+Credentials are stored locally, **not in an encrypted OS keychain**. Source runs isolate state beneath `.local/home` (overridable using `PHINS_LOCAL_HOME`). Keep credentials outside the project under review.
 
 To reproduce the historical source demo on the qualified environment:
 
@@ -141,7 +147,7 @@ pnpm test:coding
 
 The local build generates `dist/phins` or `dist/phins.exe`. `pnpm build:all` targets macOS ARM64/x64, Linux ARM64/x64 and Windows x64. macOS binaries are ad-hoc signed, not notarized. Scripted-provider tests are distinct from real model evaluations; see [Benchmark](docs/BENCHMARK.md).
 
-**Known limits:** The reviewed hardened profile and snapshot check are qualified on macOS; Linux/Windows hardened execution, broad task success, and CPU/memory quotas have not been qualified. Independent final verification requires tests that run without network access or filesystem writes. API inference consumes Nebius credits; application spending indicators are not provider billing caps. See [Local Operation](docs/LOCAL_OPERATION.md).
+**Known limits:** The recorded hardened demo is qualified on macOS. Local source background jobs also have Debian ARM64 qualification with read-only subprocesses; native Windows jobs and writable Linux subprocesses remain unsupported. See the [job guide](docs/JOB_ADMISSION.md) for the exact environment and tool scope. Broad task success and CPU/memory quotas remain unqualified. Independent final verification requires tests that run without network access or filesystem writes. API inference consumes Nebius credits; application spending indicators are not provider billing caps. See [Local Operation](docs/LOCAL_OPERATION.md).
 
 ## Hackathon submission notes
 

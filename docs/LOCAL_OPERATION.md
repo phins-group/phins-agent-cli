@@ -4,6 +4,16 @@ Use `pnpm cli setup` for masked key/model setup, `pnpm tui <project>` for the TU
 and `pnpm cli ask "request" --project <project>` for a single request.
 `pnpm cli --help` lists commands. `/setup` and `/models` work in the TUI.
 
+To assess a dependency upgrade, run `phins ask --impact "Assess upgrading PACKAGE
+to VERSION" --project <project>` or use `pnpm cli ask --impact` from source. This
+uses the plan agent and its configured tool permissions. It checks cited file
+lines against successful `read` results from the same request. If target
+evidence is missing, it shows the matched current sources and marks the upgrade
+impact unverified. A reported millisecond-to-second timeout example must match
+the conversion. Migration proposals still require review and execution of the
+planned checks. With `--format json`, read `impact.status` for the assessment
+outcome and `status` for the request lifecycle.
+
 The source launcher stores state in `.local/home`. The standalone `phins` binary
 opens the TUI by default and stores its separate profile in `~/.phins-agent-cli`.
 Both support `PHINS_LOCAL_HOME`. Keys are local database records, not encrypted
@@ -11,6 +21,14 @@ OS keychain entries. Existing explicit `PHINS_CONFIG`, `PHINS_CONFIG_DIR` and
 test-profile overrides are preserved. See [standalone builds](BINARY_DISTRIBUTION.md).
 
 ## Configuration
+
+Background workflows are available through `/jobs`: approval/outcome inbox,
+checkpoint recovery, explicit candidate file selection/import and separate
+acceptance verification. CLI adds `job inbox`, `job recovery`, `job reconcile`,
+`--verification-only`, one-shot `--at` scheduling, `job watch --notify`, and
+`job startup --platform darwin|linux` to print a user-service definition without
+activating it. See [job operation and recovery](JOB_ADMISSION.md#attention-inbox-and-notifications)
+for grant deadlines, partial results and the OS activation boundary.
 
 Use `configs/nebius.example.json` for private configuration. Current fields are
 `providers`, `agents`, `commands`, `permissions`, `attachments` and `snapshots`.
@@ -23,6 +41,62 @@ use tests, compilers and linters. Custom agents use `.phins/agents/`, current
 frontmatter and a prompt body. The provider example asks before writes/commands
 and denies external-directory access. Review project plugins/MCP/tools first;
 do not grant everything merely to finish a demonstration.
+
+## Skill Library
+
+Open `/skills`, or `/help` then Ctrl+S. The library lists local, built-in and
+configured remote sources, including malformed and shadowed candidates. Search
+matches names and sources; the Status and Source actions cycle filters. Enter
+opens details with static diagnostics, metadata, the SKILL.md SHA-256, bundled
+file inventory and trigger fixtures. A shadowed candidate cannot be selected as
+the active skill. Existing legacy Markdown skills remain executable under their
+original rules; diagnostics are advisory and do not grant or revoke permissions.
+Details show the selected agent's current skill permission. Tool permissions
+remain separately checked at invocation time.
+Provenance distinguishes implicit project skills, personal skills in the global
+config directory, and explicitly configured paths/URLs. It records the declaring
+config file when available. Higher source priority wins; within one source,
+later sorted file paths win, preserving the existing resolution rules.
+At 110 columns or wider the library shows the list and selected skill details
+side by side. Narrow terminals keep the list-to-detail navigation and restore
+the search text and selection when returning.
+
+`Reload local skills` invalidates the location's local cache. Inspection and
+local reload do not fetch remote sources. `Refresh configured remote source`
+downloads only a source already registered in that location. The endpoint accepts
+the catalog's opaque source ID, not a new URL. Failed refresh leaves the old
+catalog usable. Refreshes are serialized, cancellable and bounded to 60 seconds,
+100 skills, 1,000 files per skill, 5 MiB per response and 64 MiB per source.
+Complete immutable snapshots are retained so already-running tools do not lose
+their resource paths. Snapshot garbage collection is not automatic.
+
+Remote `index.json` supports the original `files: ["SKILL.md"]` and optional
+digest entries `files: [{"path":"SKILL.md","sha256":"<64 hex characters>"}]`.
+Every provided digest is checked. A digest verifies downloaded bytes against the
+manifest; it is not an author signature or proof that a script is safe. Review
+third-party scripts before running them. Inspect, validate and refresh never run
+bundled code. `allowed-tools` is informational; engine permissions still apply.
+
+For a local skill, `Propose improvement from feedback` places a review-only
+request in the existing input draft. It classifies a repeated correction as a
+checklist, reference or assertion change, or treats it as a one-off correction.
+The draft asks for a diff and changelog, pins the expected SKILL.md fingerprint,
+and requires a separate request before applying changes. It does not submit a
+model request or write files by itself. After an approved edit, run
+`pnpm skills:check` and relevant regression tests, then reload the library.
+Trigger cases are static fixtures; this UI does not claim measured routing
+accuracy and does not automatically run paid replay evaluation.
+
+Skill management uses the existing authenticated local transport and shared
+runtime codecs. The legacy `/api/skill` response remains unchanged; inspection,
+reload and refresh are additive location-scoped routes. Terminal management
+clients follow the existing profile/job transport pattern, without editing the
+legacy generated SDK.
+
+The feedback mechanism is covered by an isolated scripted-provider integration
+test: the agent reads the skill through the normal tool path and returns a
+unified diff that passes `git apply --check`; the original file remains unchanged.
+This qualifies the local mechanism, not the quality of a live model's proposals.
 
 ## Display
 

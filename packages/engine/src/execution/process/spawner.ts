@@ -26,6 +26,7 @@ import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
 import { ServiceGraph } from "../../runtime/effect/service-graph"
 import { filesystem, path } from "../../runtime/effect/platform"
+import { Inherited } from "./descriptors"
 
 const toError = (err: unknown): Error => (err instanceof globalThis.Error ? err : new globalThis.Error(String(err)))
 
@@ -150,17 +151,21 @@ export const make = Effect.gen(function* () {
     sout: ChildProcess.StdoutConfig,
     serr: ChildProcess.StderrConfig,
     extra: ReadonlyArray<{ fd: number; config: ChildProcess.AdditionalFdConfig }>,
+    inherited: readonly (number | "ignore")[],
   ): NodeChildProcess.StdioOptions => {
     const pipe = (x: NodeChildProcess.IOType | undefined) =>
       process.platform === "win32" && x === "pipe" ? "overlapped" : x
-    const arr: Array<NodeChildProcess.IOType | undefined> = [
+    const arr: Array<NodeChildProcess.IOType | number | undefined> = [
       pipe(input(sin.stream)),
       pipe(output(sout.stream)),
       pipe(output(serr.stream)),
     ]
-    if (extra.length === 0) return arr as NodeChildProcess.StdioOptions
-    const max = extra.reduce((acc, x) => Math.max(acc, x.fd), 2)
+    if (inherited.some((fd) => fd !== "ignore" && (!Number.isSafeInteger(fd) || fd < 0)) ||
+      extra.some((item) => item.fd < inherited.length + 3))
+      throw new Error("Invalid or conflicting inherited process descriptors")
+    const max = extra.reduce((acc, x) => Math.max(acc, x.fd), inherited.length + 2)
     for (let i = 3; i <= max; i++) arr[i] = "ignore"
+    inherited.forEach((fd, index) => { arr[index + 3] = fd })
     for (const x of extra) arr[x.fd] = pipe("pipe")
     return arr as NodeChildProcess.StdioOptions
   }
@@ -368,13 +373,14 @@ export const make = Effect.gen(function* () {
           const sout = stdio(command.options, "stdout")
           const serr = stdio(command.options, "stderr")
           const extra = fds(command.options)
+          const inherited = yield* Inherited
           const dir = yield* cwd(command.options)
 
           const [proc, signal] = yield* Effect.acquireRelease(
             spawn(command, {
               cwd: dir,
               env: env(command.options),
-              stdio: stdios(sin, sout, serr, extra),
+              stdio: stdios(sin, sout, serr, extra, inherited),
               detached: command.options.detached ?? process.platform !== "win32",
               shell: command.options.shell,
               windowsHide: process.platform === "win32",

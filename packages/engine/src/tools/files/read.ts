@@ -14,8 +14,10 @@ import { AbsolutePath } from "../../shared/schema"
 import { ReadToolFileSystem } from "./reader"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
+import * as JobFiles from "../../jobs/files"
 
 export const name = "read"
+const LAUNCHER_READ_BYTES = 8 * 1024
 const SUPPORTED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
 const LocationInput = Schema.Struct({
   path: Schema.String,
@@ -40,11 +42,12 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withOriginPermission(
+        [name]: Tool.withJobPermission(Tool.withOriginPermission(
           Tool.make({
             parallel: true,
             description:
-              "Read a text file or supported image, page through a large UTF-8 text file by line offset, or list a directory page. Paths inside the project use project-relative permissions; absolute external paths require external_directory approval before read approval.",
+              "Read a text file or supported image, page through a large UTF-8 text file by line offset, or list a directory page. Paths inside the project use project-relative permissions; absolute external paths require external_directory approval before read approval."
+              + (LocalPolicy.enabled ? " Large text files return a first page by default. Use offset and a small line limit to read only the relevant section." : ""),
             input: Input,
             output: Output,
             toModelOutput: ({ input, output }) => {
@@ -67,11 +70,12 @@ export const layer = Layer.effectDiscard(
             },
             execute: (input, context) => {
               return Effect.gen(function* () {
+                const jobTarget = yield* JobFiles.check(input.path, false)
                 const absolute = path.resolve(location.directory, input.path)
                 const restricted = (yield* PermissionOrigin.capture).length > 0
                 const external = !FileAccess.contains(location.directory, absolute)
                 if (!path.isAbsolute(input.path) && !FileAccess.contains(location.directory, absolute)) {
-                  if (restricted)
+                  if (restricted || LocalPolicy.localProjectEditing)
                     return yield* new ToolFailure({ message: "Read path is outside the command's project" })
                   return yield* Effect.die(new Error("Path escapes the allowed read root"))
                 }
@@ -89,7 +93,7 @@ export const layer = Layer.effectDiscard(
                   messageID: context.assistantMessageID,
                   callID: context.toolCallID,
                 }
-                if (!inside) {
+                if (!inside && !jobTarget) {
                   const directory = path.join(path.dirname(real), "*").replaceAll("\\", "/")
                   yield* permission.assert({
                     action: "external_directory",
@@ -110,12 +114,15 @@ export const layer = Layer.effectDiscard(
                   sessionID: context.sessionID,
                   agent: context.agent,
                   source,
+                  ...(jobTarget ? { metadata: { jobTarget: real } } : {}),
                 })
+                yield* JobFiles.check(input.path, false)
                 if (type === "directory")
                   return yield* reader.list(target, { offset: input.offset, limit: input.limit })
                 const content = yield* reader.read(target, resource, {
                   offset: input.offset,
                   limit: input.limit,
+                  ...(LocalPolicy.enabled && input.limit === undefined ? { maxBytes: LAUNCHER_READ_BYTES } : {}),
                 })
                 if ("encoding" in content && content.encoding === "base64" && SUPPORTED_IMAGE_MIMES.has(content.mime)) {
                   return yield* image
@@ -139,7 +146,7 @@ export const layer = Layer.effectDiscard(
               )
             },
           }),
-        ),
+        )),
       })
       .pipe(Effect.orDie)
   }),

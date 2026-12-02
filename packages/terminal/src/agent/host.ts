@@ -9,12 +9,15 @@ import { Flock } from "@phins/engine/shared/flock"
 import { InstallationVersion } from "@phins/engine/runtime/version"
 import { SessionExecution } from "@phins/engine/sessions/run/execution"
 import { SessionStore } from "@phins/engine/sessions/store"
+import { JobWorker } from "@phins/engine/jobs/worker"
 import { Session as SessionSchema } from "@phins/engine/contracts/session/info"
 import { AbsolutePath } from "@phins/engine/shared/schema"
 import { SessionsCursor } from "@phins/engine/transport/api/resources/session"
 
 import { Credential } from "@phins/engine/security/credentials"
 import { PermissionSaved } from "@phins/engine/security/permissions/saved"
+import { localProjectEditing } from "@phins/engine/security/launcher-policy"
+import { interactiveProfile } from "@phins/engine/security/profiles/interactive"
 
 import { ServerRuntime } from "@phins/engine/transport/host/runtime"
 import { ServiceControl } from "@phins/engine/transport/host/service-control"
@@ -30,6 +33,25 @@ import {
   type AgentRegistration,
 } from "./registry"
 import type { AgentMode } from "./process"
+
+function interactiveImages(files: unknown): boolean {
+  if (files === undefined) return true
+  if (!interactiveProfile?.input?.images || !Array.isArray(files) || files.length > 2) return false
+  return files.every((file: unknown) => {
+    if (!file || typeof file !== "object") return false
+    const { mime, uri, name } = file as Record<string, unknown>
+    if (Object.keys(file).some((key) => key !== "mime" && key !== "uri" && key !== "name") ||
+        (mime !== "image/png" && mime !== "image/jpeg") || typeof uri !== "string" ||
+        typeof name !== "string" || !name || name.length > 180) return false
+    const prefix = `data:${mime};base64,`
+    if (!uri.startsWith(prefix) || uri.length > prefix.length + 174_764) return false
+    const encoded = uri.slice(prefix.length)
+    const bytes = Buffer.from(encoded, "base64")
+    return bytes.length > 0 && bytes.length <= 128 * 1024 && bytes.toString("base64") === encoded &&
+      (mime === "image/png" ? bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
+        : bytes.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex")))
+  })
+}
 
 export async function runAgentHost(input: {
   directory: string
@@ -71,6 +93,7 @@ async function projectRuntime(
   )
   const execution = Context.get(context, SessionExecution.Service)
   const store = Context.get(context, SessionStore.Service)
+  const jobs = Context.get(context, JobWorker.Service)
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect)
   const clients = createClientLeases({
     keepRemote: false,
@@ -141,9 +164,15 @@ async function projectRuntime(
         if (request.method === "GET" && url.pathname === "/api/agent/status")
           return Response.json({
             protocol: "phins.agent-runtime.v1",
+            version: InstallationVersion,
+            contract: 3,
+            capabilities: ["stop-reason-codes", "run-telemetry"],
             id,
             directory,
             mode: input.mode,
+            targetedSteer: !interactiveProfile,
+            localProjectEditing: localProjectEditing || undefined,
+            profile: interactiveProfile?.binding,
             sessions: clients.sessions(),
             foregroundSessions: clients.foregroundSessions(),
             owners: clients.owners(),
@@ -183,7 +212,7 @@ async function projectRuntime(
           return Response.json({ released: clients.releaseObserver(clientID, true) })
         if (url.pathname === "/api/agent/close-idle") {
           await clients.prune()
-          if (!clients.idle) return Response.json({ closed: false })
+          if (!clients.idle || await run(jobs.busy(directory))) return Response.json({ closed: false })
           closing = true
           setTimeout(() => { void stop().finally(() => finishHost?.()) }, 50)
           return Response.json({ closed: true }, { status: 202 })
@@ -205,6 +234,17 @@ async function projectRuntime(
           await clients.close(clientID, body.background)
         } else return json("Không tìm thấy thao tác Agent.", 404)
         return Response.json({ ok: true })
+      }
+      if (interactiveProfile) {
+        const hasSkills = !!interactiveProfile.input?.skills.length
+        const allowed = request.method === "POST"
+          ? url.pathname === "/api/session" || /^\/api\/session\/[^/]+\/(prompt|interrupt)$/.test(url.pathname) ||
+            (hasSkills && /^\/api\/session\/[^/]+\/skill$/.test(url.pathname))
+          : request.method === "GET" && (
+              url.pathname === "/api/capabilities" || (hasSkills && url.pathname === "/api/skill/inspection") ||
+              /^\/api\/session\/[^/]+\/(snapshot|event|input\/[^/]+)$/.test(url.pathname)
+            )
+        if (!allowed) return json("Operation is outside the interactive profile", 403)
       }
       // A project runtime may observe only its own project, including on reads.
       const belongs = async (value: string) =>
@@ -266,14 +306,34 @@ async function projectRuntime(
       if (!["GET", "HEAD"].includes(request.method)) {
         clients.heartbeat(clientID)
         await clients.prune()
-        if (
-          request.headers.get("content-type")?.startsWith("application/json")
-        ) {
+        const jsonBody = request.headers.get("content-type")?.startsWith("application/json")
+        if (interactiveProfile && !jsonBody)
+          return json("Interactive operations require a JSON body", 415)
+        if (jsonBody) {
           const body = (await request.clone().json()) as {
             id?: string
             directory?: string
             location?: { directory?: string }
+            agent?: unknown
+            model?: unknown
+            targetRunID?: unknown
+            delivery?: unknown
+            selection?: unknown
+            skill?: unknown
+            resume?: unknown
+            prompt?: Record<string, unknown>
           }
+          if (interactiveProfile && (body.agent !== undefined || body.model !== undefined ||
+              (url.pathname.endsWith("/prompt") &&
+                (body.targetRunID !== undefined || body.delivery !== undefined ||
+                  !body.prompt || typeof body.prompt.text !== "string" ||
+                  Object.keys(body.prompt).some((key) => key !== "text" && key !== "files") ||
+                  !interactiveImages(body.prompt.files)))))
+            return json("Interactive sessions require the configured model and allowed inputs", 403)
+          if (interactiveProfile && url.pathname.endsWith("/skill") &&
+              (body.resume !== false || !body.selection ||
+                !interactiveProfile.input?.skills.some(({ name }) => name === body.skill)))
+            return json("Interactive skills require a selection from the pinned catalog", 403)
           if (
             (body.directory && !(await belongs(body.directory))) ||
             (body.location?.directory &&
@@ -402,8 +462,9 @@ async function projectRuntime(
         void (async () => {
           await clients.expire()
           await clients.prune()
+          await run(jobs.tick(directory))
           if (
-            !clients.idle
+            !clients.idle || await run(jobs.busy(directory))
           ) {
             lastUsed = Date.now()
             return

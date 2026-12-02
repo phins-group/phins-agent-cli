@@ -4,7 +4,7 @@ import { Layer } from "effect"
 import { Database } from "../storage/database"
 import { ServiceGraph } from "../runtime/effect/service-graph"
 import { EventBus } from "../runtime/events/bus"
-import { locationServicesNode } from "../runtime/services"
+import { locationServicesNode, jobLocationServicesNode } from "../runtime/services"
 import { ProjectRegistry } from "../workspace/projects/service"
 import { SessionManager } from "./service"
 import * as SessionExecutionLocal from "./run/local-executor"
@@ -28,6 +28,7 @@ export const layer = Layer.mergeAll(
 
 export const node = ServiceGraph.node(layer, [
   locationServicesNode,
+  jobLocationServicesNode,
   Database.node,
   EventBus.node,
   ProjectRegistry.node,
@@ -35,6 +36,6 @@ export const node = ServiceGraph.node(layer, [
 ])
 
 /** Includes the shared Location map for middleware that resolves request scope. */
-export const graph = ServiceGraph.group([locationServicesNode, node])
+export const graph = ServiceGraph.group([locationServicesNode, jobLocationServicesNode, node])
 
 export const defaultLayer = ServiceGraph.build(graph)

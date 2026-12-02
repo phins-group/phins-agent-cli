@@ -11,11 +11,14 @@ import { RelativePath } from "../../shared/schema"
 import { PermissionPolicy } from "../../security/permissions/service"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
+import * as JobSearch from "../../jobs/search"
 
 export const name = "glob"
 
 export const Input = Schema.Struct({
-  pattern: FileSystem.GlobInput.fields.pattern.annotate({ description: "Glob pattern to match files against" }),
+  pattern: FileSystem.GlobInput.fields.pattern.annotate({
+    description: 'Glob relative to the search directory. Use "*.ts" with path "src", or "src/*.ts" with no path.',
+  }),
   path: RelativePath.pipe(Schema.optional).annotate({
     description: "Relative directory to search. Defaults to the active Location.",
   }),
@@ -28,9 +31,11 @@ export const Output = Schema.Array(FileSystem.Entry)
 type ModelOutput = typeof Output.Encoded
 
 /** Format raw search results into the concise line-oriented output models expect. */
-export const toModelOutput = (output: ModelOutput) => {
-  const lines = output.length === 0 ? ["No files found"] : output.map((item) => item.path)
-  return lines.join("\n")
+export const toModelOutput = (output: ModelOutput, scoped: boolean) => {
+  if (output.length) return output.map((item) => item.path).join("\n")
+  return scoped
+    ? "No files matched in the search directory. Interpret the pattern relative to path. Omit path for a project-relative pattern, or use read for a known file."
+    : "No files found"
 }
 
 /** Glob leaf that defaults its filesystem root to the active Location. */
@@ -43,23 +48,25 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withOriginPermission(
+        [name]: Tool.withJobPermission(Tool.withOriginPermission(
           Tool.make({
             parallel: true,
             description:
-              "Find files by glob pattern within the active Location. Returns concise relative file resources. Use a relative path to narrow the search and limit to bound the result count.",
+              "Find files by glob pattern within the active Location. A search path changes the directory where the pattern is matched. Use limit to bound the result count.",
             input: Input,
             output: Output,
-            toModelOutput: ({ output }) => [
+            toModelOutput: ({ input, output }) => [
               {
                 type: "text",
                 text: toModelOutput(
                   output.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
+                  input.path !== undefined && input.path !== ".",
                 ),
               },
             ],
             execute: (input, context) =>
               Effect.gen(function* () {
+                const jobTarget = yield* JobSearch.prepare(input.path)
                 yield* permission.assert({
                   action: name,
                   resources: [input.pattern],
@@ -68,11 +75,13 @@ export const layer = Layer.effectDiscard(
                     root: input.path ?? ".",
                     path: input.path,
                     limit: input.limit,
+                    ...(jobTarget ? { jobSearch: jobTarget.absolute } : {}),
                   },
                   sessionID: context.sessionID,
                   agent: context.agent,
                   source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
                 })
+                if (jobTarget) return yield* JobSearch.glob(input)
                 const cwd = path.resolve(location.directory, input.path ?? ".")
                 yield* LocalPolicy.assertPath(location.directory, cwd)
                 return yield* ripgrep
@@ -95,7 +104,7 @@ export const layer = Layer.effectDiscard(
                 Effect.mapError(() => new ToolFailure({ message: `Unable to find files matching ${input.pattern}` })),
               ),
           }),
-        ),
+        )),
       })
       .pipe(Effect.orDie)
   }),

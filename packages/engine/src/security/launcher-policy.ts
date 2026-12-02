@@ -1,10 +1,24 @@
 /** Launcher-only constraints for reviewed autonomous demo projects. */
 import path from "node:path"
-import { realpathSync } from "node:fs"
+import { realpathSync, statSync } from "node:fs"
 import { Effect } from "effect"
 import { ToolFailure } from "../inference/tools/failure"
 
 export const enabled = process.env.PHINS_SAFE_MODE === "1"
+export const launcherContainer = enabled && process.platform === "linux" && process.env.PHINS_LAUNCHER_CONTAINER === "1"
+// A private launcher may grant file tools for a single user-selected directory.
+// This mode keeps the filesystem policy and does not grant subprocess execution.
+const selectedRoot = enabled ? process.env.PHINS_LOCAL_PROJECT_ROOT : undefined
+const selectedIdentity = selectedRoot === undefined ? undefined : statSync(selectedRoot, { bigint: true })
+if (selectedRoot !== undefined && (!selectedIdentity?.isDirectory() || realpathSync(selectedRoot) !== selectedRoot))
+  throw new Error("Local project editing requires a canonical directory")
+export const localProjectEditing = selectedRoot !== undefined
+export function selectedProject(root: string) {
+  if (!selectedIdentity) return false
+  if (selectedRoot !== root || realpathSync(root) !== root) return false
+  const current = statSync(root, { bigint: true })
+  return current.isDirectory() && current.dev === selectedIdentity.dev && current.ino === selectedIdentity.ino
+}
 const commandJSON = process.env.PHINS_ALLOWED_COMMANDS ?? "[]"
 const protectedJSON = process.env.PHINS_PROTECTED_PATHS ?? "[]"
 const sensitive = /^(?:\.env(?:\..*)?|\.ssh|\.aws|\.phins|\.codex|\.agents|credentials?(?:\..*)?|.*\.(?:pem|key|p12|pfx))$/i
@@ -18,7 +32,7 @@ function strings(value: string) {
     throw new Error("Invalid launcher policy")
   return items as string[]
 }
-export function commands() { return strings(commandJSON) }
+export function commands() { return localProjectEditing ? [] : strings(commandJSON) }
 function resolveCanonical(target: string) {
   let anchor = path.resolve(target)
   const suffix: string[] = []
@@ -43,13 +57,25 @@ export function protectedPaths(root: string) {
     return target === canonical ? [target] : [target, canonical]
   })
 }
+function isSharedFile(target: string) {
+  try {
+    const info = statSync(target)
+    return info.isFile() && info.nlink > 1
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    return false
+  }
+}
 /** Includes realpath containment, so a symlink cannot reveal an external file. */
 export function permitted(root: string, target: string, write = false) {
   try {
     const canonicalRoot = realpathSync(root)
+    if (localProjectEditing && !selectedProject(canonicalRoot)) return false
     const canonical = resolveCanonical(target)
     return inside(canonicalRoot, canonical) &&
-      !path.relative(canonicalRoot, canonical).split(path.sep).some((part) => sensitive.test(part) || (write && part === ".git")) &&
+      !path.relative(canonicalRoot, canonical).split(path.sep).some((part) =>
+        sensitive.test(part) || ((write || localProjectEditing) && part === ".git")) &&
+      (!write || !localProjectEditing || !isSharedFile(canonical)) &&
       (!write || !protectedPaths(canonicalRoot).some((p) => inside(p, canonical)))
   } catch { return false }
 }

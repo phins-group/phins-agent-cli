@@ -7,9 +7,7 @@ import type { EventBus } from "../../runtime/events/bus"
 import { SessionEvent } from "../../contracts/events/session"
 import { SessionMessage } from "../messages/service"
 import { Session as SessionSchema } from "../../contracts/session/info"
-import { Token } from "../../shared/token"
-
-const DEFAULT_BUFFER = 20_000
+import * as RunBudget from "../run/budget"
 const DEFAULT_KEEP_TOKENS = 8_000
 const TOOL_OUTPUT_MAX_CHARS = 2_000
 const SUMMARY_OUTPUT_TOKENS = 4_096
@@ -48,6 +46,7 @@ Rules:
 - Keep every section, even when empty.
 - Use terse bullets, not prose paragraphs.
 - Preserve exact file paths, commands, error strings, and identifiers when known.
+- Preserve any response language explicitly requested by the user in Constraints & Preferences.
 - Do not mention the summary process or that context was compacted.`
 
 type Entry = {
@@ -57,7 +56,7 @@ type Entry = {
 
 type Settings = {
   readonly auto: boolean
-  readonly buffer: number
+  readonly buffer?: number
   readonly tokens: number
 }
 
@@ -80,7 +79,18 @@ export class FailedError extends Schema.TaggedErrorClass<FailedError>()("Session
   message: Schema.String,
 }) {}
 
-const estimate = (value: unknown) => Token.estimate(JSON.stringify(value))
+// The coding workload includes compact code and tool logs, whose token density can exceed four characters per token.
+const CHARS_PER_TOKEN = 3
+const estimate = (value: unknown, charactersPerToken: number) => Math.ceil(JSON.stringify(value).length / charactersPerToken)
+const estimateRequest = (request: LLMRequest, charactersPerToken: number) =>
+  estimate({ system: request.system, messages: request.messages, tools: request.tools }, charactersPerToken)
+
+export const inputLimit = (context: number, output: number, buffer?: number) =>
+  Math.max(0, buffer === undefined
+    ? Math.min(Math.floor(context * 0.9), Math.floor(context * 0.95) - output)
+    : context - Math.max(output, buffer))
+
+const outputLimit = (request: LLMRequest) => request.generation?.maxTokens ?? request.model.route.defaults.limits?.output ?? 0
 
 const truncate = (value: string) =>
   value.length <= TOOL_OUTPUT_MAX_CHARS ? value : `${value.slice(0, TOOL_OUTPUT_MAX_CHARS)}\n[truncated]`
@@ -130,13 +140,14 @@ const settings = (documents: readonly Config.Entry[]) => {
       buffer: current.buffer ?? result.buffer,
       tokens: current.keep?.tokens ?? result.tokens,
     }),
-    { auto: true, buffer: DEFAULT_BUFFER, tokens: DEFAULT_KEEP_TOKENS },
+    { auto: true, tokens: DEFAULT_KEEP_TOKENS },
   )
 }
 
 const select = (
   entries: readonly Entry[],
   tokens: number,
+  charactersPerToken: number,
 ): { readonly head: string; readonly recent: string } | undefined => {
   const conversation = entries
     .filter((entry) => entry.message.type !== "compaction")
@@ -148,9 +159,9 @@ const select = (
   let splitPrefix = ""
   let splitSuffix = ""
   for (let index = conversation.length - 1; index >= 0; index--) {
-    const next = total + Token.estimate(conversation[index])
+    const next = total + Math.round(conversation[index].length / charactersPerToken)
     if (next > tokens) {
-      const remaining = Math.max(0, tokens - total) * 4
+      const remaining = Math.max(0, tokens - total) * charactersPerToken
       if (remaining > 0) {
         splitPrefix = conversation[index].slice(0, -remaining)
         splitSuffix = conversation[index].slice(-remaining)
@@ -183,8 +194,22 @@ export const make = (dependencies: Dependencies) => {
       reason === "manual" ? Effect.fail(new FailedError({ message })) : Effect.succeed(false)
     const context = input.model.route.defaults.limits?.context
     if (reason === "auto" && (context === undefined || context <= 0)) return false
-    const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
-    let selected = select(input.entries, config.tokens)
+    const output = outputLimit(input.request)
+    const explicitRetention = reason === "manual" || config.buffer !== undefined
+    const charactersPerToken = explicitRetention ? 4 : CHARS_PER_TOKEN
+    const historyBudget = explicitRetention || context === undefined || context <= 0
+      ? config.tokens
+      : Math.max(0, inputLimit(context, output, config.buffer) - estimate({
+        system: input.request.system,
+        tools: input.request.tools,
+      }, charactersPerToken))
+    const summaryBudget = explicitRetention ? SUMMARY_OUTPUT_TOKENS : Math.max(1, Math.floor(historyBudget / 3))
+    const summaryOutput = Math.min(output || SUMMARY_OUTPUT_TOKENS, SUMMARY_OUTPUT_TOKENS, summaryBudget)
+    const recentTokens = explicitRetention ? config.tokens : Math.min(config.tokens, Math.max(0, historyBudget - summaryOutput))
+    const latest = input.entries.at(-1)?.message
+    // Preserve a newly submitted request intact even when the older history needs compression.
+    const required = !explicitRetention && latest?.type === "user" ? Math.ceil(serialize(latest).length / charactersPerToken) : 0
+    let selected = select(input.entries, Math.max(recentTokens, required), charactersPerToken)
     const previousSummary = input.entries.find((entry) => entry.message.type === "compaction")?.message
     if (!selected) return false
     if (selected.head.length === 0) {
@@ -196,8 +221,13 @@ export const make = (dependencies: Dependencies) => {
       previousSummary: previousSummary?.type === "compaction" ? previousSummary.summary : undefined,
       context: [previousSummary?.type === "compaction" ? previousSummary.recent : "", selected.head].filter(Boolean),
     })
-    const summaryOutput = Math.min(output || SUMMARY_OUTPUT_TOKENS, SUMMARY_OUTPUT_TOKENS)
-    if (context !== undefined && context > 0 && Token.estimate(summaryPrompt) > context - summaryOutput)
+    const summaryRequest = LLM.request({
+      model: input.model,
+      messages: [Message.user(summaryPrompt)],
+      tools: [],
+      generation: { maxTokens: summaryOutput },
+    })
+    if (context !== undefined && context > 0 && estimateRequest(summaryRequest, charactersPerToken) > context - summaryOutput)
       return yield* unavailable("Conversation exceeds the model's summary context limit")
     const messageID = SessionMessage.ID.create()
     yield* dependencies.events.publish(SessionEvent.Compaction.Started, {
@@ -209,21 +239,16 @@ export const make = (dependencies: Dependencies) => {
 
     const chunks: string[] = []
     let failed = false
+    const budget = yield* RunBudget.Active
+    yield* Effect.sync(() => budget?.attempt(summaryRequest))
     const summarized = yield* dependencies.llm
-      .stream(
-        LLM.request({
-          model: input.model,
-          messages: [Message.user(summaryPrompt)],
-          tools: [],
-          generation: { maxTokens: summaryOutput },
-        }),
-      )
+      .stream(summaryRequest)
       .pipe(
-        Stream.runForEach((event) => {
+        Stream.runForEach((event) => Effect.sync(() => {
+          budget?.observe(event)
           if (LLMEvent.is.providerError(event)) failed = true
           if (LLMEvent.is.textDelta(event)) chunks.push(event.text)
-          return Effect.void
-        }),
+        })),
         Effect.as(true),
         Effect.catchTag("LLM.Error", (error) => (reason === "auto" ? Effect.succeed(false) : Effect.fail(error))),
       )
@@ -252,17 +277,18 @@ export const make = (dependencies: Dependencies) => {
     if (!config.auto) return false
     const context = input.model.route.defaults.limits?.context
     if (context === undefined || context <= 0) return false
-    const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
-    if (
-      estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools }) <=
-      context - Math.max(output, config.buffer)
-    )
-      return false
+    const charactersPerToken = config.buffer === undefined ? CHARS_PER_TOKEN : 4
+    if (estimateRequest(input.request, charactersPerToken) <= inputLimit(context, outputLimit(input.request), config.buffer)) return false
     return yield* compactAfterOverflow(input)
   })
   return {
     compact: (input: Input) => compact(input, "manual"),
     compactIfNeeded,
     compactAfterOverflow,
+    fitsContext: (request: LLMRequest) => {
+      const context = request.model.route.defaults.limits?.context
+      const charactersPerToken = config.buffer === undefined ? CHARS_PER_TOKEN : 4
+      return !context || estimateRequest(request, charactersPerToken) + outputLimit(request) <= context
+    },
   }
 }

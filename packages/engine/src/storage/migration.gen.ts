@@ -58,5 +58,10 @@ export const migrations = (
     import("./migrations/20261005143808_session_run_input_owner"),
     import("./migrations/20261006020515_node_command_receipt"),
     import("./migrations/20261009151628_session_command_receipt"),
+    import("./migrations/20261020000100_permission_profiles"),
+    import("./migrations/20261020000200_job_grants"),
+    import("./migrations/20261020000300_job_execution"),
+    import("./migrations/20261023000100_job_artifacts"),
+    import("./migrations/20261201000000_session_input_target_run"),
   ])
 ).map((module) => module.default) satisfies DatabaseMigration.Migration[]

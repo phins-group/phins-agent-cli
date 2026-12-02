@@ -98,6 +98,7 @@ export const startPrompt = Effect.fn("NodeControl.startPrompt")(function* <
                       type: "terminal-failure",
                       error: {
                         type: "unknown",
+                        code: "runtime-error",
                         message: "Node command preparation publication failed",
                       },
                     },

@@ -28,6 +28,7 @@ import * as VerificationHistory from "./verification/history"
 import type { VerificationReceipt } from "../contracts/execution/verification-receipt"
 import { SessionExecution } from "./run/execution"
 import type * as SessionCommands from "./actions/commands"
+import type { SessionOperations } from "./actions/operations"
 import { MessageDecodeError, RunStateDecodeError } from "./errors"
 import { SessionRunState } from "./run/state"
 import { SessionEvent } from "../contracts/events/session"
@@ -36,6 +37,7 @@ import { SessionInputOrigin } from "./input/origin"
 import { Snapshot } from "../workspace/repository/snapshot"
 import { SessionRevert } from "./actions/revert"
 import { Revert } from "../contracts/session/revert"
+import * as JobSessionFence from "../jobs/session-fence"
 
 export { OperationUnavailableError } from "./actions/errors"
 
@@ -113,6 +115,7 @@ export class PromptConflictError extends Schema.TaggedErrorClass<PromptConflictE
   {
     sessionID: SessionSchema.ID,
     messageID: SessionMessage.ID,
+    targetRunID: SessionRunState.ID.pipe(Schema.optional),
   },
 ) {}
 
@@ -200,17 +203,18 @@ export interface Interface {
   readonly switchAgent: (input: {
     sessionID: SessionSchema.ID
     agent: string
-  }) => Effect.Effect<void, NotFoundError>
+  }) => Effect.Effect<void, NotFoundError | SessionInputOrigin.UnavailableError>
   readonly switchModel: (input: {
     sessionID: SessionSchema.ID
     model: CatalogModel.Ref
-  }) => Effect.Effect<void, NotFoundError>
+  }) => Effect.Effect<void, NotFoundError | SessionInputOrigin.UnavailableError>
   readonly prompt: (input: {
     id?: SessionMessage.ID
     sessionID: SessionSchema.ID
     prompt: Prompt
     delivery?: SessionInput.Delivery
     resume?: boolean
+    targetRunID?: SessionRunState.ID
   }) => Effect.Effect<
     SessionInput.Admitted,
     NotFoundError | PromptConflictError | SessionInputOrigin.UnavailableError
@@ -221,12 +225,7 @@ export interface Interface {
     command: string
     resume?: boolean
   }) => Effect.Effect<void, NotFoundError | SessionExecution.OperationError>
-  readonly skill: (input: {
-    id?: EventBus.ID
-    sessionID: SessionSchema.ID
-    skill: string
-    resume?: boolean
-  }) => Effect.Effect<void, NotFoundError | SessionExecution.OperationError>
+  readonly skill: (input: SessionOperations.SkillInput) => Effect.Effect<void, NotFoundError | SessionExecution.OperationError>
   readonly compact: (
     input: CompactInput,
   ) => Effect.Effect<void, NotFoundError | SessionExecution.OperationError>
@@ -295,6 +294,7 @@ export const layer = Layer.unwrap(
             ),
             create: Effect.fn("V2Session.create")(function* (input) {
               const sessionID = input.id ?? SessionSchema.ID.create()
+              yield* JobSessionFence.assert(db, sessionID).pipe(Effect.orDie)
               if (
                 sessionID.startsWith("ses_webchat_") &&
                 input.location.scope !== "chat-v1"
@@ -536,6 +536,7 @@ export const layer = Layer.unwrap(
               Effect.uninterruptible(
                 Effect.gen(function* () {
                   yield* result.get(input.sessionID)
+                  yield* JobSessionFence.assert(db, input.sessionID)
                   const messageID = input.id ?? SessionMessage.ID.create()
                   const delivery = input.delivery ?? "steer"
                   const expected = {
@@ -543,18 +544,21 @@ export const layer = Layer.unwrap(
                     messageID,
                     prompt: input.prompt,
                     delivery,
+                    targetRunID: input.targetRunID,
                   }
                   const admitted = yield* SessionInput.admit(db, events, {
                     id: messageID,
                     sessionID: input.sessionID,
                     prompt: input.prompt,
                     delivery,
+                    targetRunID: input.targetRunID,
                   }).pipe(
                     Effect.catchDefect((defect) =>
-                      defect instanceof SessionInput.InputLifecycleConflict
+                      defect instanceof SessionInput.InputLifecycleConflict || defect instanceof SessionInput.RunTargetConflict
                         ? new PromptConflictError({
                             sessionID: input.sessionID,
                             messageID,
+                            ...(defect instanceof SessionInput.RunTargetConflict ? { targetRunID: defect.runID } : {}),
                           })
                         : Effect.die(defect),
                     ),
@@ -564,7 +568,7 @@ export const layer = Layer.unwrap(
                       sessionID: input.sessionID,
                       messageID,
                     })
-                  if (input.resume !== false)
+                  if (input.targetRunID === undefined && input.resume !== false)
                     yield* execution.wake(admitted.sessionID)
                   return admitted
                 }),
@@ -587,6 +591,7 @@ export const layer = Layer.unwrap(
             }),
             switchAgent: Effect.fn("V2Session.switchAgent")(function* (input) {
               yield* result.get(input.sessionID)
+              yield* JobSessionFence.assert(db, input.sessionID, true)
               yield* events.publish(SessionEvent.AgentSwitched, {
                 sessionID: input.sessionID,
                 messageID: SessionMessage.ID.create(),
@@ -596,6 +601,7 @@ export const layer = Layer.unwrap(
             }),
             switchModel: Effect.fn("V2Session.switchModel")(function* (input) {
               yield* result.get(input.sessionID)
+              yield* JobSessionFence.assert(db, input.sessionID, true)
               yield* events.publish(SessionEvent.ModelSwitched, {
                 sessionID: input.sessionID,
                 messageID: SessionMessage.ID.create(),
@@ -614,12 +620,14 @@ export const layer = Layer.unwrap(
             }),
             resume: Effect.fn("V2Session.resume")(function* (sessionID) {
               yield* result.get(sessionID)
+              yield* JobSessionFence.assert(db, sessionID)
               yield* SessionInputOrigin.requireLocalRun(db, sessionID)
               yield* execution.resume(sessionID)
             }),
             scheduleResume: Effect.fn("V2Session.scheduleResume")(
               function* (sessionID) {
                 yield* result.get(sessionID)
+                yield* JobSessionFence.assert(db, sessionID)
                 yield* SessionInputOrigin.requireLocalRun(db, sessionID)
                 yield* execution.scheduleResume(sessionID)
               },
@@ -630,6 +638,7 @@ export const layer = Layer.unwrap(
             revert: {
               stage: Effect.fn("V2Session.revert.stage")(function* (input) {
                 const session = yield* result.get(input.sessionID)
+                yield* JobSessionFence.assert(db, input.sessionID, true)
                 yield* SessionInputOrigin.requireLocal(db, input.sessionID)
                 return yield* SessionRevert.stage({
                   session,
@@ -643,6 +652,7 @@ export const layer = Layer.unwrap(
               }),
               clear: Effect.fn("V2Session.revert.clear")(function* (sessionID) {
                 const session = yield* result.get(sessionID)
+                yield* JobSessionFence.assert(db, sessionID, true)
                 yield* SessionInputOrigin.requireLocal(db, sessionID)
                 yield* SessionRevert.clear(session).pipe(
                   Effect.provideService(EventBus.Service, events),
@@ -652,6 +662,7 @@ export const layer = Layer.unwrap(
               commit: Effect.fn("V2Session.revert.commit")(
                 function* (sessionID) {
                   const session = yield* result.get(sessionID)
+                  yield* JobSessionFence.assert(db, sessionID, true)
                   yield* SessionInputOrigin.requireLocal(db, sessionID)
                   yield* SessionRevert.commit(session).pipe(
                     Effect.provideService(EventBus.Service, events),

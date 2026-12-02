@@ -25,6 +25,7 @@
     "test": "bun scripts/test-local.ts",
     "test:cli": "pnpm --filter @phins/terminal test",
     "test:core": "pnpm --filter @phins/engine test",
+    "skills:check": "bun scripts/validate-skills.mjs",
     "source:check": "node scripts/check-source.mjs",
     "test:source": "node --test scripts/check-source.test.mjs",
     "test:coding": "pnpm --filter @phins/terminal exec bun test test/integration/coding.test.ts"

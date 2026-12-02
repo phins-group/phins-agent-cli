@@ -7,6 +7,7 @@ import { SessionDelivery } from "./delivery"
 import { SessionID } from "./id"
 import { SessionMessageID } from "./message-id"
 import { SessionInputOrigin } from "./input-origin"
+import { SessionRunState } from "./run-state"
 
 export const Delivery = SessionDelivery.Delivery
 export type Delivery = SessionDelivery.Delivery
@@ -21,4 +22,5 @@ export const Admitted = Schema.Struct({
   timeCreated: DateTimeUtcFromMillis,
   promotedSeq: NonNegativeInt.pipe(Schema.optional),
   origin: SessionInputOrigin.Origin.pipe(Schema.optional),
+  targetRunID: SessionRunState.ID.pipe(Schema.optional),
 }).annotate({ identifier: "SessionInput.Admitted" })

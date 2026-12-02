@@ -18,6 +18,7 @@ import { AbsolutePath } from "../src/shared/schema"
 import { SessionManager } from "../src/sessions/service"
 import { SessionStore } from "../src/sessions/store"
 import { BashTool } from "../src/tools/process/shell"
+import { compactNodeTestReport } from "../src/tools/process/node-test-report"
 import { ToolRegistry } from "../src/tools/registry"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
@@ -572,6 +573,22 @@ describe("BashTool", () => {
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ),
   )
+})
+
+test("keeps the original TAP output for a failed test-file load", () => {
+  const output = [
+    "TAP version 13",
+    "# SyntaxError [ERR_INVALID_TYPESCRIPT_SYNTAX]: Unexpected token",
+    "not ok 1 - verify.test.mjs",
+    "  ---",
+    "  error: 'test failed'",
+    "  code: 'ERR_TEST_FAILURE'",
+    "  ...",
+    "# tests 1",
+    "# pass 0",
+    "# fail 1",
+  ].join("\n")
+  expect(compactNodeTestReport(output, process.cwd())).toBeUndefined()
 })
 
 test("keeps locked deferred parity TODOs visible", async () => {

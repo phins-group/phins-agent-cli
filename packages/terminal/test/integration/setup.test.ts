@@ -6,6 +6,7 @@ import os from "node:os"
 import { createHash, randomUUID } from "node:crypto"
 import { Effect, Redacted } from "effect"
 import { createPHINsClient } from "@phins/engine/transport/client/create"
+import { processIsStopped } from "../../src/agent/registry"
 import { ensureProviderConfig, providerSetup, readSelectedModel, saveSelectedModel } from "../../src/shared/provider-setup"
 
 const entry = path.resolve(import.meta.dir, "../../src/index.ts")
@@ -120,6 +121,7 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
     const expectedModel = mode === "tui-nebius-override" ? "alpha" : nebius ? nemotron : "beta"
     const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "phins-provider-setup-")))
     const project = path.join(home, "project")
+    const registration = path.join(home, ".phins/state/agents", `${createHash("sha256").update(project).digest("hex")}.json`)
     const key = `synthetic-setup-secret-${randomUUID()}`
     let requests = 0
     let modelRequests = 0
@@ -186,7 +188,6 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
       })
       children.push(host)
       const logs = Promise.all([new Response(host.stdout).text(), new Response(host.stderr).text()])
-      const registration = path.join(home, ".phins/state/agents", `${createHash("sha256").update(project).digest("hex")}.json`)
       await until(async () => readFile(registration, "utf8")
         .then((text) => JSON.parse(text).pid === host.pid).catch(() => false))
       const terminal = Bun.spawn(command(tui ? [project] : ["setup", "--project", project]), {
@@ -326,9 +327,23 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
         await child.exited
         child.terminal?.close()
       }
+      // `ask` can start a detached replacement host. It is not a direct child
+      // above; drain it before deleting the database and lock directories.
+      const replacement = await readFile(registration, "utf8").then((text) =>
+        JSON.parse(text) as { pid: number; directory: string }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error
+        })
+      if (replacement) {
+        expect(replacement.directory).toBe(project)
+        expect(Number.isSafeInteger(replacement.pid) && replacement.pid > 0).toBe(true)
+        if (!processIsStopped(replacement.pid)) {
+          try { process.kill(replacement.pid, "SIGTERM") }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error }
+          await until(() => processIsStopped(replacement.pid))
+        }
+        expect(processIsStopped(replacement.pid)).toBe(true)
+      }
       provider.stop(true)
-      // Local hosts observe client exit and drain before fixture cleanup.
-      await Bun.sleep(300)
       await rm(home, { recursive: true, force: true })
     }
   }, 60_000)

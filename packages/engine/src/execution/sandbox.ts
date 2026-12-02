@@ -128,8 +128,31 @@ export const prepareWith = (policy: Policy, input: Command) =>
     catch: (cause) => new Error({ message: `Sandbox setup failed: ${String(cause)}` }),
   })
 
+function prepareInContainer(input: Command) {
+  return Effect.gen(function* () {
+    if (input.command !== "/bin/sh" || input.args.length !== 2 || input.args[0] !== "-c")
+      return yield* new Error({ message: "Launcher container requires a reviewed shell command" })
+    yield* LocalPolicy.assertCommand(input.args[1]!, false).pipe(
+      Effect.mapError(() => new Error({ message: "Command was not reviewed for the launcher container" })),
+    )
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n").map(line => line.split(" "))
+        const root = mounts.find(fields => fields[4] === "/")
+        const interfaces = Object.keys(os.networkInterfaces())
+        if (process.getuid?.() === 0 || !root?.[5]?.split(",").includes("ro") ||
+          interfaces.length !== 1 || interfaces[0] !== "lo" || !LocalPolicy.permitted(input.root, input.cwd) ||
+          await fs.realpath(input.cwd) !== await fs.realpath(input.root))
+          throw new globalThis.Error("Launcher container requires a read-only root, loopback networking and a reviewed cwd")
+        return input
+      },
+      catch: () => new Error({ message: "Launcher container policy is unavailable" }),
+    })
+  })
+}
+
 export const prepare = (input: Command) =>
-  Effect.try({
+  LocalPolicy.launcherContainer ? prepareInContainer(input) : Effect.try({
     try: () => parse(launcherPolicy ?? (LocalPolicy.enabled ? '{"mode":"workspace-write","network":"deny"}' : undefined)),
     catch: (cause) => new Error({ message: `Invalid PHINS_SANDBOX_POLICY: ${String(cause)}` }),
   }).pipe(Effect.flatMap((policy) => prepareWith(policy, input)))

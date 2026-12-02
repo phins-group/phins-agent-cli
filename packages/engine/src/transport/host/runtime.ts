@@ -4,6 +4,8 @@ import { Database } from "../../storage/database"
 import { ServiceGraph } from "../../runtime/effect/service-graph"
 import { EventBus } from "../../runtime/events/bus"
 import { SessionRuntimeLocal } from "../../sessions/runtime"
+import { JobWorker } from "../../jobs/worker"
+import { jobLocationServicesNode } from "../../runtime/services"
 
 /**
  * Standalone server graph with root Event/Database services kept in output.
@@ -17,6 +19,7 @@ export const graph = ServiceGraph.group([
   Database.node,
   EventBus.node,
   SessionRuntimeLocal.graph,
+  ServiceGraph.node(JobWorker.layer, [SessionRuntimeLocal.graph, Database.node, EventBus.node, jobLocationServicesNode]),
 ])
 
 export const layer = ServiceGraph.build(graph)

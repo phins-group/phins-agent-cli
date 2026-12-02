@@ -82,7 +82,14 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
             expect(value).not.toContain("EXTERNAL_FIXTURE_MUST_NOT_BE_READ")
           } },
         { name: "bash", input: { command: testCommand, timeout: 10_000 },
-          check: (value) => expect(value).toContain("Command exited with code 1") },
+          check: (value) => {
+            expect(value).toContain("Command exited with code 1")
+            expect(value).toContain("# fail 2")
+            expect(value).toContain("not ok 1 - positive integers")
+            expect(value).toContain("expected: 5")
+            expect(value).toContain("actual: -1")
+            expect(value).not.toContain("node:internal/test_runner")
+          } },
         // An untrusted tool request cannot turn this test-file deny into allow.
         { name: "edit", input: { path: "test/add.test.mjs", oldString: "5))", newString: "-1))" },
           check: (value) => expect(value).toContain("Unable to edit") },
@@ -276,7 +283,7 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
             expect(calls).toHaveLength(1)
             return
           }
-          expect(await ask.child.exited, stderr).toBe(0)
+          expect(await ask.child.exited, `${stderr}\n${stdout}`).toBe(0)
           const result = JSON.parse(stdout)
           expect(result).toMatchObject({ status: "completed", text: summary, evidence: {
             edits: 2, changedFiles: ["src/add.mjs"], correctionAttempts: 1, verification: "unverified",

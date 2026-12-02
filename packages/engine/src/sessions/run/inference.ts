@@ -72,10 +72,15 @@ import { NodeCommandRunner } from "../../execution/commands/runner"
 import * as CommandProvider from "../../execution/commands/provider"
 import { restoreContinuation } from "../../execution/control/restoration"
 import * as RunBudget from "./budget"
+import { JobContext } from "../../jobs/context"
+import * as JobSessionFence from "../../jobs/session-fence"
+import * as JobInstructions from "../../jobs/instructions"
 
 const WORKSPACE_PROXY_ROUTE_PATH = /\/v2\/llm(?:\/|$)/
 const SECURITY_SIGNAL_PATTERN = /\b(security|vulnerab|exploit|secret|credential|token|auth|permission)\b/i
 const DOOM_LOOP_THRESHOLD = 3
+
+class ContextLimitExceeded extends Error {}
 
 type DoomLoopTail = {
   readonly name: string
@@ -288,9 +293,28 @@ export const layer = Layer.effectContext(
       yield* owner.check
     })
     const authorizeTurn = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, runID: SessionRunState.ID) {
+      yield* JobSessionFence.assert(db, sessionID)
       if (yield* NativeOwner) return yield* checkNative(sessionID, runID)
       yield* SessionInputOrigin.requireLocalRun(db, sessionID)
     })
+    const newTelemetry = () => {
+      const counters = { modelCalls: 0, inputTokensCumulative: 0, maxContextTokens: 0, editFailures: 0, compactions: 0 }
+      return {
+        counters,
+        call(estimate: number) {
+          counters.modelCalls++
+          counters.inputTokensCumulative += estimate
+          counters.maxContextTokens = Math.max(counters.maxContextTokens, estimate)
+        },
+        edit(name: string, result: ToolResultValue) {
+          if (name === "edit" && result.type === "error") counters.editFailures++
+        },
+      }
+    }
+    const Telemetry = Context.Reference<ReturnType<typeof newTelemetry> | undefined>(
+      "@phins/SessionRunner/Telemetry",
+      { defaultValue: () => undefined },
+    )
     const compaction = SessionCompaction.make({
       events,
       llm: {
@@ -299,12 +323,16 @@ export const layer = Layer.effectContext(
             Effect.gen(function* () {
               const owner = yield* NativeOwner
               const budget = yield* RunBudget.Active
-              yield* Effect.sync(() => budget?.attempt(request))
+              const estimate = yield* Effect.sync(() => budget?.attempt(request))
               if (owner) {
                 yield* owner.check
                 yield* CommandProvider.check(owner.target.sessionID, request).pipe(Effect.orDie)
               }
-              return llm.stream(request).pipe(Stream.tap((event) => Effect.sync(() => budget?.observe(event))))
+              const job = yield* JobContext.Current
+              const telemetry = yield* Telemetry
+              if (estimate !== undefined) telemetry?.call(estimate)
+              return llm.stream(request).pipe(Stream.tap((event) => Effect.sync(() => budget?.observe(event))
+                .pipe(Effect.andThen(job?.observe(event) ?? Effect.void))))
             }),
           ),
       },
@@ -594,10 +622,19 @@ export const layer = Layer.effectContext(
 
     const terminalFailure = (cause: Cause.Cause<unknown>): SessionRunState.TerminalFailureOutcome => {
       const failure = Cause.squash(cause)
+      let code: SessionRunState.FailureCode = "runtime-error"
+      if (failure instanceof RunBudget.RunBudgetExceeded) {
+        code = ({ time: "time-limit", tokens: "token-limit", turns: "turn-limit" } as const)[failure.reason]
+      } else if (failure instanceof CodingWorkflow.IncompleteChecks) {
+        code = "checks-incomplete"
+      } else if (failure instanceof ContextLimitExceeded || isContextOverflowFailure(failure)) {
+        code = "context-limit"
+      }
       return {
         type: "terminal-failure",
         error: {
           type: "unknown",
+          code,
           message: boundedTerminalMessage(
             failure instanceof LLMError
               ? failure.reason.message
@@ -650,6 +687,7 @@ export const layer = Layer.effectContext(
       promotion: SessionInput.Delivery | undefined,
       step: number,
       recoverOverflow?: typeof compaction.compactAfterOverflow,
+      compacted = false,
     ) {
       yield* authorizeTurn(sessionID, runID)
       // F2/7: xác nhận session vẫn thuộc location trước khi đọc hoặc ghi event.
@@ -666,7 +704,7 @@ export const layer = Layer.effectContext(
         // Native loops may continue the same input, never drain another input.
         if (yield* NativeOwner) return yield* Effect.die(new SessionInputOrigin.UnavailableError({ sessionID }))
         const cutoff = yield* EventBus.latestSequence(db, session.id)
-        const pending = yield* SessionInputTurns.pending(session.id, cutoff).pipe(
+        const pending = yield* SessionInputTurns.pending(session.id, cutoff, runID).pipe(
           Effect.provideService(Database.Service, { db }),
           Effect.orDie,
         )
@@ -677,10 +715,10 @@ export const layer = Layer.effectContext(
         // captured IDs. The plan itself never supplies execution authority.
         if (promotion === "queue") {
           const queued = turns.find((turn) => turn.delivery === "queue" && turn.source === "local")
-          if (queued) promoted += yield* SessionInput.promoteSelected(db, events, session.id, queued)
+          if (queued) promoted += yield* SessionInput.promoteSelected(db, events, session.id, queued, runID)
         }
         for (const turn of turns)
-          if (turn.delivery === "steer") promoted += yield* SessionInput.promoteSelected(db, events, session.id, turn)
+          if (turn.delivery === "steer") promoted += yield* SessionInput.promoteSelected(db, events, session.id, turn, runID)
         if (promoted > 0) currentStep = 1
       }
       // F3-F4/7: context epoch, model, history và tool definitions tạo request.
@@ -701,11 +739,14 @@ export const layer = Layer.effectContext(
           }
         | undefined
       const toolMaterialization = yield* tools.materialize(agent.info?.permissions)
+      const job = yield* JobContext.Current
       const native = (yield* NativeOwner) !== undefined
-      const constrained = native || (yield* Delegation.Current) !== undefined
+      const constrained = native || job !== undefined || (yield* Delegation.Current) !== undefined
       const definitions =
         toolMaterialization?.definitions.filter(
-          (tool) => !constrained || toolMaterialization.originAware?.(tool.name) === true,
+          (tool) => (!constrained || toolMaterialization.originAware?.(tool.name) === true) &&
+            (!job || (toolMaterialization.jobAware?.(tool.name) === true &&
+              (tool.name !== "webfetch" || job.grant.definition.permissions.rules.some((rule) => rule.type === "http")))),
         ) ?? []
       const admitTool = ToolAdmission.make()
       const promptCacheKey = /^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id
@@ -713,7 +754,8 @@ export const layer = Layer.effectContext(
       const baseRequest = LLM.request({
         model,
         providerOptions: { openai: { promptCacheKey } },
-        system: [agent.info?.system, system.baseline, coding?.instruction()]
+        system: [agent.info?.system, system.baseline, coding?.instruction(),
+          job ? JobInstructions.instruction(job.grant, job.coding !== undefined) : undefined]
           .filter((part): part is string => part !== undefined && part.length > 0)
           .map(SystemPart.make),
         messages: selectContext(toLLMMessages(context, model)).messages,
@@ -727,17 +769,22 @@ export const layer = Layer.effectContext(
       })
       yield* authorizeTurn(session.id, runID)
       if (native) yield* CommandProvider.check(sessionID, request).pipe(Effect.orDie)
+      const telemetry = yield* Telemetry
       if (
-        yield* compaction.compactIfNeeded({
+        !compacted && (yield* compaction.compactIfNeeded({
           sessionID: session.id,
           entries,
           model,
           request,
-        })
-      )
+        }))
+      ) {
+        if (telemetry) telemetry.counters.compactions++
         return yield* Effect.die(continueAfterCompaction(currentStep))
+      }
+      if (compacted && !compaction.fitsContext(request))
+        return yield* Effect.die(new ContextLimitExceeded("Compacted request exceeds the model context"))
       yield* checkNative(session.id, runID)
-      const startSnapshot = yield* native ? snapshots.captureObservation() : snapshots.capture()
+      const startSnapshot = job ? undefined : yield* native ? snapshots.captureObservation() : snapshots.capture()
       yield* authorizeTurn(session.id, runID)
       const publisher = createLLMEventPublisher(events, {
         sessionID: session.id,
@@ -756,13 +803,17 @@ export const layer = Layer.effectContext(
       let providerFailureMessage: string | undefined
       // F5-F6/7: mỗi event được persist tuần tự; tool execute có thể chạy song song.
       const budget = yield* RunBudget.Active
-      yield* Effect.sync(() => budget?.attempt(request))
+      const estimate = yield* Effect.sync(() => budget?.attempt(request))
+      if (estimate !== undefined) telemetry?.call(estimate)
       const providerStream = llm
         .stream(request, {
           retryPolicy: RequestExecutor.RetryPolicy.default,
           onRetry: (notice) =>
             Effect.sync(() => budget?.attempt(request)).pipe(
-              Effect.andThen(checkNative(session.id, runID)),
+              Effect.tap(() => checkNative(session.id, runID)),
+              Effect.tap((estimate) => Effect.sync(() => {
+                if (estimate !== undefined) telemetry?.call(estimate)
+              })),
               Effect.andThen(
                 events
                   .publish(SessionEvent.Run.Retried, {
@@ -780,6 +831,7 @@ export const layer = Layer.effectContext(
           Stream.tap((event) =>
             Effect.gen(function* () {
               yield* Effect.sync(() => budget?.observe(event))
+              if (job) yield* job.observe(event)
               if (overflowFailure || publisher.hasProviderError() || turnBlocked) return
               // Persisting progress is bookkeeping, not another provider call.
               // Check tool admission here; the watchdog handles open streams.
@@ -814,7 +866,8 @@ export const layer = Layer.effectContext(
                 yield* withPublication(publisher.failUnsettledTools("Tools are not available for this agent"))
                 return
               }
-              if (constrained && toolMaterialization.originAware?.(event.name) !== true) {
+              if ((constrained && toolMaterialization.originAware?.(event.name) !== true) ||
+                (job && toolMaterialization.jobAware?.(event.name) !== true)) {
                 yield* publish(
                   LLMEvent.toolResult({
                     id: event.id,
@@ -826,6 +879,21 @@ export const layer = Layer.effectContext(
                 return
               }
               const assistantMessageID = yield* publisher.assistantMessageID(event.id)
+              if (job) {
+                const invocation: ToolRegistry.ExecuteInput = { sessionID: session.id, agent: agent.id,
+                  assistantMessageID, call: event }
+                const blocked = yield* job.begin(invocation)
+                // Job tools execute serially. Suspension cannot leave another tool running.
+                const settlement = blocked ? { result: { type: "error" as const, value: blocked } } : yield* toolMaterialization.settle(invocation).pipe(
+                  Effect.provideService(JobContext.ToolCall, invocation))
+                yield* job.complete(invocation, settlement)
+                telemetry?.edit(event.name, settlement.result)
+                yield* publish(LLMEvent.toolResult({ id: event.id, name: event.name,
+                  result: settlement.result, output: settlement.output }), settlement.outputPaths ?? [])
+                yield* job.published(invocation)
+                needsContinuation = true
+                return
+              }
               if (doomLoopTail && doomLoopTail.count >= DOOM_LOOP_THRESHOLD) {
                 const blocked = yield* permission
                   .assert({
@@ -890,8 +958,9 @@ export const layer = Layer.effectContext(
                     toolMaterialization.parallel?.(event.name),
                   ),
                 ).pipe(
-                  Effect.flatMap((settlement) =>
-                    publish(
+                  Effect.flatMap((settlement) => {
+                    telemetry?.edit(event.name, settlement.result)
+                    return publish(
                       LLMEvent.toolResult({
                         id: event.id,
                         name: event.name,
@@ -899,8 +968,8 @@ export const layer = Layer.effectContext(
                         output: settlement.output,
                       }),
                       settlement.outputPaths ?? [],
-                    ),
-                  ),
+                    )
+                  }),
                 ),
               ).pipe(FiberSet.run(toolFibers))
             }),
@@ -915,6 +984,8 @@ export const layer = Layer.effectContext(
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const stream = yield* restore(providerStream).pipe(Effect.exit)
+          if (job && stream._tag === "Failure" && Cause.squash(stream.cause) instanceof JobContext.Suspended)
+            return yield* failAfterTerminalization(stream.cause, publisher.suspendTurn())
           const failure =
             stream._tag === "Failure" ? Option.getOrUndefined(Cause.findErrorOption(stream.cause)) : undefined
           if (
@@ -929,8 +1000,10 @@ export const layer = Layer.effectContext(
                 request,
               }).pipe(Effect.tap(() => checkNative(session.id, runID))),
             ))
-          )
+          ) {
+            if (telemetry) telemetry.counters.compactions++
             return yield* Effect.die(continueAfterOverflowCompaction(currentStep))
+          }
           if (overflowFailure) yield* publish(overflowFailure)
           if (turnBlocked) {
             yield* FiberSet.clear(toolFibers)
@@ -1048,7 +1121,7 @@ export const layer = Layer.effectContext(
           const stepSettlement = publisher.stepSettlement()
           if (stepSettlement) {
             yield* checkNative(session.id, runID)
-            const endSnapshot = yield* native ? snapshots.captureObservation() : snapshots.capture()
+            const endSnapshot = job ? undefined : yield* native ? snapshots.captureObservation() : snapshots.capture()
             yield* checkNative(session.id, runID)
             const files =
               startSnapshot && endSnapshot
@@ -1089,52 +1162,23 @@ export const layer = Layer.effectContext(
       step: number,
     ) => Effect.Effect<{ readonly needsContinuation: boolean; readonly step: number }, RunError>
 
-    const runAfterOverflowCompaction: RunTurn = Effect.fnUntraced(
-      function* (sessionID, runID, retryState, promotion, step) {
-        return yield* runTurnAttempt(sessionID, runID, retryState, promotion, step).pipe(
-          Effect.catchCause(
-            Effect.fnUntraced(function* (cause) {
-              const transition = transitionFromCause(cause)
-              if (!transition) return yield* Effect.failCause(cause)
-              if (transition.transition._tag === "ContinueAfterOverflowCompaction")
-                return yield* Effect.die("Post-compaction provider attempt cannot recover another overflow")
-              yield* Effect.yieldNow
-              return yield* runAfterOverflowCompaction(
-                sessionID,
-                runID,
-                retryState,
-                undefined,
-                transition.transition.step,
-              )
-            }),
-          ),
-        )
-      },
-    )
-
     const runTurn: RunTurn = Effect.fnUntraced(function* (sessionID, runID, retryState, promotion, step) {
       return yield* runTurnAttempt(sessionID, runID, retryState, promotion, step, compaction.compactAfterOverflow).pipe(
         Effect.catchCause(
           Effect.fnUntraced(function* (cause) {
-            const transition = transitionFromCause(cause)
+            const transition = transitionFromCause(cause)?.transition
             if (!transition) return yield* Effect.failCause(cause)
             yield* Effect.yieldNow
-            if (transition.transition._tag === "ContinueAfterOverflowCompaction")
-              return yield* runAfterOverflowCompaction(
-                sessionID,
-                runID,
-                retryState,
-                undefined,
-                transition.transition.step,
-              )
-            return yield* runTurn(sessionID, runID, retryState, undefined, transition.transition.step)
+            // At most one rebuild per step. If the result still overflows, preserve
+            // the current history and let the caller recover the task.
+            return yield* runTurnAttempt(sessionID, runID, retryState, undefined, transition.step, undefined, true)
           }),
         ),
       )
     })
 
-    const hasLocalPending = (sessionID: SessionSchema.ID, delivery: SessionInput.Delivery) =>
-      SessionInputTurns.pending(sessionID).pipe(
+    const hasLocalPending = (sessionID: SessionSchema.ID, delivery: SessionInput.Delivery, runID?: SessionRunState.ID) =>
+      SessionInputTurns.pending(sessionID, undefined, runID).pipe(
         Effect.provideService(Database.Service, { db }), Effect.orDie,
         Effect.map((turns) => {
           for (const turn of turns) {
@@ -1153,6 +1197,7 @@ export const layer = Layer.effectContext(
       readonly sessionID: SessionSchema.ID
       readonly force: boolean
     }) {
+      yield* JobSessionFence.assert(db, input.sessionID)
       yield* SessionInputOrigin.requireLocalRun(db, input.sessionID)
       const recoveryOwner = yield* db
         .select({
@@ -1245,6 +1290,23 @@ export const layer = Layer.effectContext(
 
           const eligibleDrain = Effect.gen(function* () {
             yield* SessionInputOrigin.requireLocalRun(db, input.sessionID)
+            const job = yield* JobContext.Current
+            if (job) {
+              const session = yield* getSession(input.sessionID)
+              const agent = yield* agents.select(session.agent)
+              const materialization = yield* tools.materialize(agent.info?.permissions)
+              yield* job.recover(materialization)
+              yield* failInterruptedTools(input.sessionID)
+              const retryState = { attempt: 0 }
+              let continuation = true, step = 1
+              while (continuation) {
+                yield* job.check
+                const result = yield* runTurn(input.sessionID, runID, retryState, step === 1 ? "queue" : undefined, step)
+                continuation = result.needsContinuation
+                step = result.step + 1
+              }
+              return
+            }
             // Pin trusted verifier identity after the run is durable and before
             // any drain-owned mutation or model call.
             const independentCheck = yield* prepareIndependentCheck(input.sessionID,
@@ -1282,7 +1344,7 @@ export const layer = Layer.effectContext(
                   step = result.step + 1
                   promotion = "steer"
                   if (!needsContinuation)
-                    needsContinuation = yield* hasLocalPending(input.sessionID, "steer")
+                    needsContinuation = yield* hasLocalPending(input.sessionID, "steer", runID)
                 }
                 shouldRun = yield* hasLocalPending(input.sessionID, "queue")
                 promotion = shouldRun ? "queue" : undefined
@@ -1333,8 +1395,10 @@ export const layer = Layer.effectContext(
           })
 
           const budget = (yield* RunBudget.Active) ?? RunBudget.createRunBudget(Config.latest(yield* config.entries(), "run_budget"))
-          const drainExit = yield* restore(CodingWorkflow.wrap(eligibleDrain).pipe(
+          const telemetry = newTelemetry()
+          const drainExit = yield* restore(CodingWorkflow.wrap(eligibleDrain, (yield* JobContext.Current)?.coding).pipe(
             Effect.provideService(RunBudget.Active, budget),
+            Effect.provideService(Telemetry, telemetry),
             Effect.timeoutOrElse({ duration: budget.remainingDurationMs(),
               orElse: () => Effect.die(new RunBudget.RunBudgetExceeded("time")) }),
           )).pipe(Effect.exit)
@@ -1353,6 +1417,7 @@ export const layer = Layer.effectContext(
               runID,
               timestamp: settledAt,
               outcome,
+              telemetry: telemetry.counters,
             })
             .pipe(Effect.exit)
           if (Exit.isFailure(drainExit)) {
@@ -1432,8 +1497,10 @@ export const layer = Layer.effectContext(
         )
       })
       const budget = RunBudget.createRunBudget(Config.latest(yield* config.entries(), "run_budget"))
+      const telemetry = newTelemetry()
       const exit = yield* CodingWorkflow.wrap(work).pipe(
         Effect.provideService(RunBudget.Active, budget),
+        Effect.provideService(Telemetry, telemetry),
         Effect.timeoutOrElse({ duration: budget.remainingDurationMs(),
           orElse: () => Effect.die(new RunBudget.RunBudgetExceeded("time")) }), Effect.interruptible, Effect.exit,
       )
@@ -1451,6 +1518,7 @@ export const layer = Layer.effectContext(
           runID: target.runID,
           timestamp,
           outcome,
+          telemetry: telemetry.counters,
         })
         .pipe(Effect.asVoid)
       if (Exit.isFailure(exit)) return yield* failAfterTerminalization(exit.cause, settlement)

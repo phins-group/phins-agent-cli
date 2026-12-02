@@ -4,9 +4,14 @@
  * @module
  */
 import { PermissionSaved } from "../../security/permissions/saved"
+import { Profiles } from "../../security/profiles/service"
+import { ProfileHandler } from "./handlers/profile"
+import { JobAdmission } from "../../jobs/admission"
+import { JobHandler } from "./handlers/job"
+import * as JobArtifacts from "../../storage/job-artifacts"
 import { PtyTicket } from "../../execution/terminal/ticket"
 import { Layer } from "effect"
-import { layer as locationLayer } from "./location"
+import { layer as locationLayer, identityLayer } from "./location"
 import { sessionLocationLayer } from "./middleware/session-location"
 import { MessageHandler } from "./handlers/message"
 import { ModelHandler } from "./handlers/model"
@@ -47,6 +52,8 @@ export const handlers = Layer.mergeAll(
   IntegrationHandler,
   CredentialHandler,
   PermissionHandler,
+  ProfileHandler,
+  JobHandler,
   FileSystemHandler,
   CommandHandler,
   SkillHandler,
@@ -60,7 +67,11 @@ export const handlers = Layer.mergeAll(
 ).pipe(
   Layer.provide(sessionLocationLayer),
   Layer.provide(locationLayer),
+  Layer.provide(identityLayer),
   Layer.provide(PermissionSaved.defaultLayer),
+  Layer.provide(Profiles.defaultLayer),
+  Layer.provide(JobAdmission.defaultLayer),
+  Layer.provide(JobArtifacts.defaultLayer),
   Layer.provide(PtyTicket.defaultLayer),
   Layer.provide(Credential.defaultLayer),
   Layer.provide(AppPaths.defaultLayer),

@@ -4,6 +4,7 @@ import { Database } from "../../storage/database"
 import { SessionInputOrigin } from "./origin"
 import { SessionMessage } from "../messages/service"
 import { Session as SessionSchema } from "../../contracts/session/info"
+import type { SessionRunState } from "../../contracts/session/run-state"
 import { SessionInputOriginTable, SessionInputTable } from "../../storage/tables/sessions"
 
 export interface Turn {
@@ -29,6 +30,7 @@ const decodeOrigin = Schema.decodeUnknownExit(SessionInputOrigin.Origin, {
 export const pending = Effect.fn("SessionInputTurns.pending")(function* (
   sessionID: SessionSchema.ID,
   cutoff?: number,
+  runID?: SessionRunState.ID,
 ) {
   if (cutoff !== undefined && (!Number.isSafeInteger(cutoff) || cutoff < -1))
     return yield* new PlanError({ sessionID })
@@ -73,6 +75,9 @@ export const pending = Effect.fn("SessionInputTurns.pending")(function* (
       and(
         eq(SessionInputTable.session_id, sessionID),
         isNull(SessionInputTable.promoted_seq),
+        runID === undefined
+          ? isNull(SessionInputTable.target_run_id)
+          : or(isNull(SessionInputTable.target_run_id), eq(SessionInputTable.target_run_id, runID)),
         cutoff === undefined
           ? undefined
           : lte(SessionInputTable.admitted_seq, cutoff),

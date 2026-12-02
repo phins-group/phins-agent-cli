@@ -51,7 +51,11 @@ import { PreferencesProvider, usePreferences } from "./state/preferences"
 import { ModelPickerDialog } from "./dialogs/model-picker"
 import { ProviderSetupDialog } from "./dialogs/provider-setup"
 import { HelpDialog } from "./dialogs/help"
+import { SkillPickerDialog } from "./dialogs/skill"
 import { SessionPickerDialog } from "./dialogs/session-picker"
+import { JobsDialog, NewJobDialog } from "./dialogs/jobs"
+import { createJobNotifications } from "./features/job-notifications"
+import { ProfilesDialog } from "./dialogs/profiles"
 
 import { ThemeProvider, useTheme } from "./theme/provider"
 import { Home } from "./screens/home/view"
@@ -360,6 +364,11 @@ function App(props: { pluginHost: TuiPluginHost }) {
   const promptRef = usePromptRef()
   const pluginRuntime = usePluginRuntime()
   const attention = createTuiAttention({ renderer, config: tuiConfig, kv })
+  createJobNotifications(sdk.request, (message) => {
+    toast.show({ variant: "info", message })
+    void attention.notify({ title: "PHINs Agent", message, notification: { when: "blurred" },
+      sound: { name: "done", when: "blurred" } })
+  })
   const clipboard = useClipboard()
 
   const api = createTuiApi(
@@ -523,6 +532,30 @@ function App(props: { pluginHost: TuiPluginHost }) {
       run: () => dialog.replace(() => <ModelPickerDialog />),
     },
     {
+      name: "profile.list",
+      title: "Manage permission profiles",
+      category: "Jobs",
+      slashName: "profile",
+      run: () => dialog.replace(() => <ProfilesDialog />),
+    },
+    {
+      name: "job.new",
+      title: "Start background job",
+      category: "Jobs",
+      slashName: "job",
+      run: () => {
+        const draft = promptRef.current?.current.input
+        dialog.replace(() => <NewJobDialog draft={draft?.startsWith("/") ? undefined : draft} />)
+      },
+    },
+    {
+      name: "job.list",
+      title: "Background jobs and approvals",
+      category: "Jobs",
+      slashName: "jobs",
+      run: () => dialog.replace(() => <JobsDialog />),
+    },
+    {
       name: "session.new",
       title: "New session",
       category: "Session",
@@ -551,12 +584,31 @@ function App(props: { pluginHost: TuiPluginHost }) {
       title: "Help",
       category: "System",
       slashName: "help",
-      run: () => dialog.replace(() => <HelpDialog onSelectSkill={(name) => {
+      run: () => dialog.replace(() => <HelpDialog agent={local.agent.current()?.name} onSelectSkill={(name) => {
         const prompt = promptRef.current
         if (!prompt) return
         const draft = prompt.current
         // Append so existing attachment offsets still refer to the same text.
         prompt.set({ ...draft, input: [draft.input, `Use the ${name} skill.`].filter(Boolean).join("\n") })
+      }} onSkillDraft={(text) => {
+        const prompt = promptRef.current
+        if (!prompt) return
+        const draft = prompt.current
+        prompt.set({ ...draft, input: [draft.input, text].filter(Boolean).join("\n") })
+      }} />),
+    },
+    {
+      name: "skills.show", title: "Skill Library", category: "System", slashName: "skills",
+      run: () => dialog.replace(() => <SkillPickerDialog agent={local.agent.current()?.name} onSelect={(name) => {
+        const prompt = promptRef.current
+        if (!prompt) return
+        const draft = prompt.current
+        prompt.set({ ...draft, input: [draft.input, `Use the ${name} skill.`].filter(Boolean).join("\n") })
+      }} onDraft={(text) => {
+        const prompt = promptRef.current
+        if (!prompt) return
+        const draft = prompt.current
+        prompt.set({ ...draft, input: [draft.input, text].filter(Boolean).join("\n") })
       }} />),
     },
     {

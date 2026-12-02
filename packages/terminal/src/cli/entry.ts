@@ -24,11 +24,49 @@ const Handlers = CommandDispatcher.bindHandlers(Commands, {
   setup: () => import("./actions/setup"),
   uninstall: () => import("./actions/uninstall"),
   resume: () => import("./actions/resume"),
+  job: {
+    inbox: () => import("./actions/job").then((m) => ({ default: m.inbox })),
+    acknowledge: () => import("./actions/job").then((m) => ({ default: m.acknowledge })),
+    recovery: () => import("./actions/job").then((m) => ({ default: m.recovery })),
+    reconcile: () => import("./actions/job").then((m) => ({ default: m.reconcile })),
+    watch: () => import("./actions/job").then((m) => ({ default: m.watch })),
+    startup: () => import("./actions/job").then((m) => ({ default: m.startup })),
+    preflight: () => import("./actions/job").then((m) => ({ default: m.preflight })),
+    prepare: () => import("./actions/job").then((m) => ({ default: m.prepare })),
+    list: () => import("./actions/job").then((m) => ({ default: m.list })),
+    show: () => import("./actions/job").then((m) => ({ default: m.show })),
+    artifacts: () => import("./actions/job").then((m) => ({ default: m.artifacts })),
+    artifact: () => import("./actions/job").then((m) => ({ default: m.artifact })),
+    import: () => import("./actions/job").then((m) => ({ default: m.importCandidate })),
+    revoke: () => import("./actions/job").then((m) => ({ default: m.revoke })),
+    run: () => import("./actions/job").then((m) => ({ default: m.run })),
+    start: () => import("./actions/job").then((m) => ({ default: m.start })),
+    status: () => import("./actions/job").then((m) => ({ default: m.status })),
+    approvals: () => import("./actions/job").then((m) => ({ default: m.approvals })),
+    approve: () => import("./actions/job").then((m) => ({ default: m.approve })),
+    deny: () => import("./actions/job").then((m) => ({ default: m.deny })),
+    resume: () => import("./actions/job").then((m) => ({ default: m.resume })),
+    cancel: () => import("./actions/job").then((m) => ({ default: m.cancel })),
+  },
+  profile: {
+    list: () => import("./actions/profile").then((m) => ({ default: m.list })),
+    show: () => import("./actions/profile").then((m) => ({ default: m.show })),
+    history: () => import("./actions/profile").then((m) => ({ default: m.history })),
+    clone: () => import("./actions/profile").then((m) => ({ default: m.clone })),
+    rename: () => import("./actions/profile").then((m) => ({ default: m.rename })),
+    revise: () => import("./actions/profile").then((m) => ({ default: m.revise })),
+    archive: () => import("./actions/profile").then((m) => ({ default: m.archive })),
+    restore: () => import("./actions/profile").then((m) => ({ default: m.restore })),
+    export: () => import("./actions/profile").then((m) => ({ default: m.exportProfile })),
+    import: () => import("./actions/profile").then((m) => ({ default: m.importProfile })),
+    default: () => import("./actions/profile").then((m) => ({ default: m.selectDefault })),
+    "clear-default": () => import("./actions/profile").then((m) => ({ default: m.clearDefault })),
+  },
 })
 
 export function runCli(argv?: ReadonlyArray<string>, options?: { tuiHost?: TuiHostLoader }) {
   const args = argv ?? process.argv.slice(2)
-  const profile = args[0] === "uninstall" || args.includes("--help") || args.includes("--version")
+  const profile = args[0] === "uninstall" || args[0] === "profile" || args[0] === "job" || args.includes("--help") || args.includes("--version")
     ? Effect.void
     : Effect.tryPromise(() => ensureProviderConfig(AppPaths.resolvePaths().config, Flag.PHINS_CONFIG))
   return profile.pipe(Effect.andThen(CommandDispatcher.runCommands(Commands, Handlers, {

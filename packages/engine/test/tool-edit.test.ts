@@ -20,6 +20,7 @@ import { toolIdentity, executeTool, settleTool, toolDefinitions } from "./lib/to
 const sessionID = SessionManager.ID.make("ses_edit_tool_test")
 const assertions: PermissionPolicy.AssertInput[] = []
 const writes: string[] = []
+const renames: [from: string, to: string][] = []
 let reads = 0
 let denyAction: string | undefined
 let afterRead = (_target: string, _content: Uint8Array): Effect.Effect<void> => Effect.void
@@ -44,6 +45,7 @@ const permission = Layer.succeed(
 const reset = () => {
   assertions.length = 0
   writes.length = 0
+  renames.length = 0
   reads = 0
   denyAction = undefined
   afterRead = () => Effect.void
@@ -69,6 +71,7 @@ const filesystem = Layer.effect(
         Effect.sync(() => writes.push(target)).pipe(Effect.andThen(fs.writeFile(target, content, options))),
       writeFileString: (target, content, options) =>
         Effect.sync(() => writes.push(target)).pipe(Effect.andThen(fs.writeFileString(target, content, options))),
+      rename: (from, to) => fs.rename(from, to).pipe(Effect.tap(() => Effect.sync(() => { renames.push([from, to]) }))),
     })
   }),
 ).pipe(Layer.provide(FileAccess.defaultLayer))
@@ -133,7 +136,12 @@ describe("EditTool", () => {
                 })
                 expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after\nrest\n")
                 expect(assertions).toMatchObject([{ sessionID, action: "edit", resources: ["hello.txt"], save: ["*"] }])
-                expect(writes).toEqual([yield* Effect.promise(() => fs.realpath(target))])
+                const canonical = yield* Effect.promise(() => fs.realpath(target))
+                expect(writes).toHaveLength(1)
+                const staged = writes[0]!
+                expect(path.dirname(path.dirname(staged))).toBe(path.dirname(canonical))
+                expect(renames).toEqual([[staged, canonical]])
+                expect(yield* Effect.promise(() => fs.readdir(path.dirname(canonical)))).toEqual(["hello.txt"])
               }),
             ),
           ),

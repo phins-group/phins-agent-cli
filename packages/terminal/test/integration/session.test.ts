@@ -38,7 +38,8 @@ test("the original TUI reads and manages native sessions without a second engine
   let native: Awaited<ReturnType<typeof connectLocalService>> | undefined
   try {
     let registration: { id: string; url: string; pid: number; password: string } | undefined
-    const deadline = Date.now() + 8000
+    // Allow cold source startup the same bounded readiness window as job fixtures.
+    const deadline = Date.now() + 30_000
     while (!registration && Date.now() < deadline && owner.exitCode === null) {
       registration = await readFile(path.join(state, "agents", createHash("sha256").update(home).digest("hex") + ".json"), "utf8").then(JSON.parse).catch(() => undefined)
       if (!registration) await Bun.sleep(20)
@@ -118,4 +119,4 @@ test("the original TUI reads and manages native sessions without a second engine
     await logs
     await rm(home, { recursive: true, force: true })
   }
-}, 20000)
+}, 60_000)

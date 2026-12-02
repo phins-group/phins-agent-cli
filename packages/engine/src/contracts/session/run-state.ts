@@ -38,9 +38,25 @@ export const InterruptedOutcome = Schema.Struct({ type: Schema.Literal("interrup
 })
 export type InterruptedOutcome = typeof InterruptedOutcome.Type
 
+export const FailureCode = Schema.Literals([
+  "time-limit",
+  "token-limit",
+  "turn-limit",
+  "context-limit",
+  "checks-incomplete",
+  "runtime-error",
+])
+export type FailureCode = typeof FailureCode.Type
+
+export const Failure = Schema.Struct({
+  ...SessionMessage.UnknownError.fields,
+  code: FailureCode.pipe(Schema.optional),
+}).annotate({ identifier: "Session.Run.Failure" })
+export type Failure = typeof Failure.Type
+
 export const TerminalFailureOutcome = Schema.Struct({
   type: Schema.Literal("terminal-failure"),
-  error: SessionMessage.UnknownError,
+  error: Failure,
 }).annotate({ identifier: "Session.Run.Outcome.TerminalFailure" })
 export type TerminalFailureOutcome = typeof TerminalFailureOutcome.Type
 
@@ -98,7 +114,7 @@ export type Interrupted = typeof Interrupted.Type
 export const TerminalFailure = Schema.Struct({
   ...Base,
   status: Schema.Literal("terminal-failure"),
-  error: SessionMessage.UnknownError,
+  error: Failure,
   time: SettledTime,
 }).annotate({ identifier: "Session.Run.State.TerminalFailure" })
 export type TerminalFailure = typeof TerminalFailure.Type

@@ -91,8 +91,12 @@ const toolCall = (name: string): LLMEvent[] => [
 describe("native command-scoped execution", () => {
   for (const mode of ["tokens", "time", "turns"] as const) {
     const current = fixture(mode === "tokens" ? { max_tokens: 1 }
-      : mode === "time" ? { max_duration_ms: 50 } : { max_turns: 1 })
-    testEffect(current.layer).effect(`finite ${mode} budget settles a remote run without replay`, () =>
+      : mode === "time" ? { max_duration_ms: 2_000 } : { max_turns: 1 })
+    const test = testEffect(current.layer)
+    // The run budget uses performance.now(). Use the same real clock for
+    // the timeout watchdog so the start deadline and timer cannot diverge.
+    const runTest = mode === "time" ? test.live : test.effect
+    runTest(`finite ${mode} budget settles a remote run without replay`, () =>
       Effect.gen(function* () {
         const node = control.node()
         const owner = yield* prepare(node)
@@ -104,13 +108,15 @@ describe("native command-scoped execution", () => {
           })) })
           current.reply(() => Stream.fromIterable(toolCall("fixture_read")))
         }
-        const work = yield* Effect.forkChild(failed(current.run(node, owner)))
-        if (mode === "time") {
-          while (!current.requests.length) yield* Effect.yieldNow
-          yield* TestClock.adjust("100 millis")
-        }
-        yield* Fiber.join(work)
-        expect(yield* state).toMatchObject({ status: "terminal-failure", inputID: owner.messageID })
+        yield* failed(current.run(node, owner))
+        expect(yield* state).toMatchObject({
+          status: "terminal-failure",
+          inputID: owner.messageID,
+          error: {
+            code: { tokens: "token-limit", time: "time-limit", turns: "turn-limit" }[mode],
+            message: `Agent stopped: ${mode} budget reached. Review the result before explicitly continuing.`,
+          },
+        })
         expect(current.requests.length).toBe(mode === "tokens" ? 0 : 1)
         yield* failed(current.run(node, owner))
         expect(current.requests.length).toBe(mode === "tokens" ? 0 : 1)

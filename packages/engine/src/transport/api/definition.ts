@@ -11,6 +11,8 @@ import { ModelGroup } from "./resources/model"
 import { ProviderGroup } from "./resources/provider"
 import { makeSessionGroup, SessionLive } from "./resources/session"
 import { makePermissionGroup } from "./resources/permission"
+import { ProfileGroup } from "./resources/profile"
+import { JobGroup } from "./resources/job"
 import { FileSystemGroup } from "./resources/fs"
 import { CommandGroup } from "./resources/command"
 import { SkillGroup } from "./resources/skill"
@@ -40,10 +42,13 @@ const makeApiFromGroup = <
   LocationService,
   SessionLocationId extends HttpApiMiddleware.AnyId,
   SessionLocationService,
+  IdentityId extends HttpApiMiddleware.AnyId,
+  IdentityService,
 >(
   eventGroup: Group,
   locationMiddleware: Context.Key<LocationId, LocationService>,
   sessionLocationMiddleware: Context.Key<SessionLocationId, SessionLocationService>,
+  identityMiddleware: Context.Key<IdentityId, IdentityService>,
 ) =>
   HttpApi.make("server")
     .annotate(HttpApi.AdditionalSchemas, [SessionLive.Frame])
@@ -58,6 +63,8 @@ const makeApiFromGroup = <
     .add(IntegrationGroup.middleware(locationMiddleware))
     .add(CredentialGroup.middleware(locationMiddleware))
     .add(makePermissionGroup(locationMiddleware, sessionLocationMiddleware))
+    .add(ProfileGroup.middleware(identityMiddleware))
+    .add(JobGroup.middleware(identityMiddleware))
     .add(FileSystemGroup.middleware(locationMiddleware))
     .add(CommandGroup.middleware(locationMiddleware))
     .add(SkillGroup.middleware(locationMiddleware))
@@ -85,19 +92,25 @@ export const makeApi = <
   LocationService,
   SessionLocationId extends HttpApiMiddleware.AnyId,
   SessionLocationService,
+  IdentityId extends HttpApiMiddleware.AnyId,
+  IdentityService,
 >(options: {
   readonly definitions: ReadonlyArray<Definition>
   readonly locationMiddleware: Context.Key<LocationId, LocationService>
   readonly sessionLocationMiddleware: Context.Key<SessionLocationId, SessionLocationService>
+  readonly identityMiddleware: Context.Key<IdentityId, IdentityService>
 }) =>
-  makeApiFromGroup(makeEventGroup(options.definitions), options.locationMiddleware, options.sessionLocationMiddleware)
+  makeApiFromGroup(makeEventGroup(options.definitions), options.locationMiddleware, options.sessionLocationMiddleware, options.identityMiddleware)
 
 export const makeDefaultApi = <
   LocationId extends HttpApiMiddleware.AnyId,
   LocationService,
   SessionLocationId extends HttpApiMiddleware.AnyId,
   SessionLocationService,
+  IdentityId extends HttpApiMiddleware.AnyId,
+  IdentityService,
 >(options: {
   readonly locationMiddleware: Context.Key<LocationId, LocationService>
   readonly sessionLocationMiddleware: Context.Key<SessionLocationId, SessionLocationService>
-}) => makeApiFromGroup(EventGroup, options.locationMiddleware, options.sessionLocationMiddleware)
+  readonly identityMiddleware: Context.Key<IdentityId, IdentityService>
+}) => makeApiFromGroup(EventGroup, options.locationMiddleware, options.sessionLocationMiddleware, options.identityMiddleware)

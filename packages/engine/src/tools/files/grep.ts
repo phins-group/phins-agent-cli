@@ -12,6 +12,7 @@ import { Ripgrep } from "../../workspace/search/ripgrep"
 import { RelativePath } from "../../shared/schema"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
+import * as JobSearch from "../../jobs/search"
 
 export const name = "grep"
 
@@ -59,7 +60,7 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withOriginPermission(
+        [name]: Tool.withJobPermission(Tool.withOriginPermission(
           Tool.make({
             parallel: true,
             description:
@@ -79,6 +80,7 @@ export const layer = Layer.effectDiscard(
             ],
             execute: (input, context) =>
               Effect.gen(function* () {
+                const jobTarget = yield* JobSearch.prepare(input.path)
                 yield* permission.assert({
                   action: name,
                   resources: [input.pattern],
@@ -88,11 +90,13 @@ export const layer = Layer.effectDiscard(
                     path: input.path,
                     include: input.include,
                     limit: input.limit,
+                    ...(jobTarget ? { jobSearch: jobTarget.absolute } : {}),
                   },
                   sessionID: context.sessionID,
                   agent: context.agent,
                   source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
                 })
+                if (jobTarget) return yield* JobSearch.grep(input, ripgrep)
                 const target = path.resolve(location.directory, input.path ?? ".")
                 yield* LocalPolicy.assertPath(location.directory, target)
                 const info = yield* fs.stat(target).pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -127,7 +131,7 @@ export const layer = Layer.effectDiscard(
                   )
               }).pipe(Effect.mapError(() => new ToolFailure({ message: `Unable to grep for ${input.pattern}` }))),
           }),
-        ),
+        )),
       })
       .pipe(Effect.orDie)
   }),

@@ -8,7 +8,10 @@ const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
 /** A local task label, never a model call or a claim about the task's result. */
 export function titleFromPrompt(text: string): string | undefined {
-  const line = stripVTControlCharacters(text.slice(0, 4096))
+  // Remove OSC payloads before the runtime's VT helper; some Bun versions strip
+  // only their prefix and accidentally retain window-title / hyperlink content.
+  const bounded = text.slice(0, 4096).replace(/(?:\u001b\]|\u009d)[\s\S]*?(?:\u0007|\u001b\\|\u009c|$)/g, "")
+  const line = stripVTControlCharacters(bounded)
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "")
     .trim()
     .replace(/^(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/, "")

@@ -14,6 +14,7 @@ import { LocationMutation } from "../../workspace/mutations"
 import { PermissionPolicy } from "../../security/permissions/service"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
+import * as JobFiles from "../../jobs/files"
 
 export const name = "edit"
 
@@ -95,7 +96,7 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withOriginPermission(
+        [name]: Tool.withJobPermission(Tool.withOriginPermission(
           Tool.withPermission(
             Tool.make({
               description:
@@ -134,9 +135,10 @@ export const layer = Layer.effectDiscard(
                     })
                   }
 
+                  const jobTarget = yield* JobFiles.check(input.path, true)
                   const target = yield* unableToEdit(mutation.resolve({ path: input.path, kind: "file" }))
                   const external = target.externalDirectory
-                  if (external) {
+                  if (external && !jobTarget) {
                     yield* unableToEdit(
                       permission.assert({
                         ...LocationMutation.externalDirectoryPermission(external),
@@ -155,8 +157,10 @@ export const layer = Layer.effectDiscard(
                       sessionID: context.sessionID,
                       agent: context.agent,
                       source: permissionSource,
+                      ...(jobTarget ? { metadata: { jobTarget: target.canonical } } : {}),
                     }),
                   )
+                  yield* JobFiles.check(input.path, false)
                   const source = decodeUtf8(yield* unableToEdit(fs.readFile(target.canonical)))
                   const ending = detectLineEnding(source.text)
                   const oldString = convertToLineEnding(input.oldString, ending)
@@ -180,6 +184,8 @@ export const layer = Layer.effectDiscard(
                       ? source.text.replaceAll(oldString, newString)
                       : source.text.replace(oldString, newString)
                   const next = splitBom(replaced)
+                  yield* JobFiles.check(input.path, true)
+                  yield* JobFiles.startMutation
                   const result = yield* unableToEdit(
                     files.writeIfUnchanged({
                       target,
@@ -193,7 +199,7 @@ export const layer = Layer.effectDiscard(
             }),
             "edit",
           ),
-        ),
+        )),
       })
       .pipe(Effect.orDie)
   }),

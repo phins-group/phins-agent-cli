@@ -53,8 +53,13 @@ export const prepareWith = (policy: Policy, input: Command) =>
       if (problems.length) throw new globalThis.Error(problems.join("; "))
 
       const root = await fs.realpath(input.root)
+      // Sandbox runtime interprets these characters as patterns, even in an allow root.
+      const literalPath = (target: string) => {
+        if (/[*?\[\]\\]/.test(target)) throw new globalThis.Error("Folder sandbox requires literal paths")
+        return target
+      }
       const roots =
-        policy.mode === "workspace-write"
+        policy.mode === "workspace-write" && !LocalPolicy.fileScoped
           ? await Promise.all(
               [root, ...(policy.writeRoots ?? [])].map(async (value) => {
                 if (!path.isAbsolute(value)) throw new globalThis.Error("Sandbox roots must be absolute")
@@ -84,6 +89,13 @@ export const prepareWith = (policy: Policy, input: Command) =>
       if (LocalPolicy.enabled) {
         denyWrite.push(...LocalPolicy.protectedPaths(root))
         if (!LocalPolicy.permitted(root, input.cwd)) throw new globalThis.Error("Command cwd is outside the reviewed project")
+        if (LocalPolicy.folderShell) {
+          literalPath(root)
+          if (await fs.realpath(input.cwd) !== root)
+            throw new globalThis.Error("Folder shell requires the approved project root")
+          denyWrite.push(path.join(root, "package.json"))
+          if (LocalPolicy.fileScoped) denyWrite.push(literalPath(root))
+        }
       }
       const privateHome = process.env.PHINS_TEST_HOME ?? os.homedir()
       if (LocalPolicy.enabled && LocalPolicy.inside(root, path.join(privateHome, ".phins")))
@@ -93,10 +105,23 @@ export const prepareWith = (policy: Policy, input: Command) =>
         // sandbox re-allows the project subtree, so reject sensitive paths there.
         const inspect = async (directory: string) => {
           for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-            if ([".git", "node_modules"].includes(entry.name)) continue
             const target = path.join(directory, entry.name)
+            if ([".git", "node_modules"].includes(entry.name)) {
+              if (LocalPolicy.folderShell) {
+                denyWrite.push(literalPath(target))
+                const canonical = await fs.realpath(target)
+                if (!LocalPolicy.inside(root, canonical))
+                  throw new globalThis.Error("Folder shell requires local dependency and Git paths")
+                denyWrite.push(literalPath(canonical))
+              }
+              continue
+            }
             if (!LocalPolicy.permitted(root, target)) throw new globalThis.Error("Reviewed project contains a sensitive or external path")
             if (entry.isDirectory()) await inspect(target)
+            else if (LocalPolicy.folderShell) {
+              const info = await fs.stat(target)
+              if (info.isFile() && info.nlink > 1) throw new globalThis.Error("Folder shell requires unshared project files")
+            }
           }
         }
         await inspect(root)
@@ -107,20 +132,33 @@ export const prepareWith = (policy: Policy, input: Command) =>
         const executable = Bun.which(name)
         return executable ? [executable, await fs.realpath(executable)] : []
       }))).flat() : []
+      if (LocalPolicy.folderShell) {
+        const reviewed = LocalPolicy.commands()[0]!
+        const invocation = LocalPolicy.folderCommand(reviewed)
+        runtimes.push(literalPath(path.dirname(invocation.command)), literalPath(invocation.npm))
+      }
+      const folderPrivatePaths = LocalPolicy.folderShell
+        ? [".git", ".npmrc", ".env", ".env.*", ".ssh", ".aws", ".phins", ".codex", ".agents",
+          "credential", "credentials", "credential.*", "credentials.*", "*.pem", "*.key", "*.p12", "*.pfx"]
+          .flatMap(name => [path.join(root, name), path.join(root, "**", name)])
+        : []
+      const ulimit = LocalPolicy.enabled
+        ? `ulimit -t 30 && ulimit -f 102400 && ulimit -n 256${LocalPolicy.folderShell ? " && ulimit -u 1024" : ""} || exit 125; `
+        : ""
       // Per-invocation policy; deny-all networking needs no mutable proxy.
       const wrapped = await SandboxManager.wrapWithSandbox(
-        `${LocalPolicy.enabled ? "ulimit -t 30 && ulimit -f 102400 && ulimit -n 256 || exit 125; " : ""}export TMPDIR=${quote(root)}; exec ${[input.command, ...input.args].map(quote).join(" ")}`,
+        `${ulimit}export TMPDIR=${quote(root)}; exec ${[input.command, ...input.args].map(quote).join(" ")}`,
         "/bin/sh",
         {
           filesystem: {
             allowWrite: [...new Set(roots)],
             denyWrite,
-            denyRead: [...(policy.denyRead ?? []), ...(LocalPolicy.enabled ? ["/", ...privatePaths] : [])],
+            denyRead: [...(policy.denyRead ?? []), ...(LocalPolicy.enabled ? ["/", ...privatePaths] : []), ...folderPrivatePaths],
             ...(LocalPolicy.enabled ? { allowRead: [root, "/bin", "/sbin", "/usr", "/System", "/Library",
               "/opt/homebrew", "/private/etc", "/dev", "/private/var/db/dyld", "/private/var/select", ...runtimes] } : {}),
           },
           ...(policy.network === "allow" ? {} : { network: { allowedDomains: [], deniedDomains: [] } }),
-          allowPty: true,
+          allowPty: !LocalPolicy.folderShell,
         },
       )
       return { ...input, command: "/bin/sh", args: ["-c", wrapped] }
@@ -128,8 +166,31 @@ export const prepareWith = (policy: Policy, input: Command) =>
     catch: (cause) => new Error({ message: `Sandbox setup failed: ${String(cause)}` }),
   })
 
+function prepareInContainer(input: Command) {
+  return Effect.gen(function* () {
+    if (input.command !== "/bin/sh" || input.args.length !== 2 || input.args[0] !== "-c")
+      return yield* new Error({ message: "Launcher container requires a reviewed shell command" })
+    yield* LocalPolicy.assertCommand(input.args[1]!, false).pipe(
+      Effect.mapError(() => new Error({ message: "Command was not reviewed for the launcher container" })),
+    )
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n").map(line => line.split(" "))
+        const root = mounts.find(fields => fields[4] === "/")
+        const interfaces = Object.keys(os.networkInterfaces())
+        if (process.getuid?.() === 0 || !root?.[5]?.split(",").includes("ro") ||
+          interfaces.length !== 1 || interfaces[0] !== "lo" || !LocalPolicy.permitted(input.root, input.cwd) ||
+          await fs.realpath(input.cwd) !== await fs.realpath(input.root))
+          throw new globalThis.Error("Launcher container requires a read-only root, loopback networking and a reviewed cwd")
+        return input
+      },
+      catch: () => new Error({ message: "Launcher container policy is unavailable" }),
+    })
+  })
+}
+
 export const prepare = (input: Command) =>
-  Effect.try({
+  LocalPolicy.launcherContainer ? prepareInContainer(input) : Effect.try({
     try: () => parse(launcherPolicy ?? (LocalPolicy.enabled ? '{"mode":"workspace-write","network":"deny"}' : undefined)),
     catch: (cause) => new Error({ message: `Invalid PHINS_SANDBOX_POLICY: ${String(cause)}` }),
   }).pipe(Effect.flatMap((policy) => prepareWith(policy, input)))

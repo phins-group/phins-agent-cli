@@ -2,6 +2,9 @@ import { expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
 import { ProcessSessions } from "../src/execution/process/sessions"
 
+// POSIX only: process sessions require macOS or Linux.
+const posixOnly = process.platform === "win32"
+
 const command = (text: string) => ({
   command: "/bin/sh",
   args: ["-c", text],
@@ -9,7 +12,7 @@ const command = (text: string) => ({
   root: process.cwd(),
 })
 
-test("owned process survives output waits and accepts stdin without relaunch", () =>
+test.skipIf(posixOnly)("owned process survives output waits and accepts stdin without relaunch", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -54,7 +57,7 @@ test("owned process survives output waits and accepts stdin without relaunch", (
     ),
   ))
 
-test("cancellation, output retention and restart handles are explicit", () =>
+test.skipIf(posixOnly)("cancellation, output retention and restart handles are explicit", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -95,7 +98,7 @@ test("cancellation, output retention and restart handles are explicit", () =>
     ),
   ))
 
-test("timeout ends process lifetime instead of output observation", () =>
+test.skipIf(posixOnly)("timeout ends process lifetime instead of output observation", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -113,3 +116,55 @@ test("timeout ends process lifetime instead of output observation", () =>
       }),
     ),
   ))
+
+test.skipIf(process.platform !== "darwin" || process.env.PHINS_TEST_OS_SANDBOX !== "1")(
+  "PTY opt-in provides a real terminal and keeps session ownership and disposal",
+  async () => {
+    const source = new URL("../src/execution/process/sessions.ts", import.meta.url).href
+    const root = import.meta.dir
+    const child = Bun.spawn([process.execPath, "-e", `
+import assert from 'node:assert/strict';
+import { Effect, Exit } from 'effect';
+import { ProcessSessions } from ${JSON.stringify(source)};
+const root = ${JSON.stringify(root)};
+await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+  const sessions = yield* ProcessSessions.make;
+  const input = { command: '/bin/sh', args: ['-c', 'test -t 0 && test -t 1 && printf ready && read line && printf "got:%s" "$line"'], cwd: root, root, tty: true };
+  if (!ProcessSessions.ptyEnabled) {
+    assert.ok(Exit.isFailure(yield* Effect.exit(sessions.start('owner', input))));
+    return;
+  }
+  const processID = yield* sessions.start('owner', input);
+  let state = yield* sessions.followup('owner', { processID, action: 'wait' });
+  assert.match(state.output, /ready/);
+  assert.ok(Exit.isFailure(yield* Effect.exit(sessions.followup('other', { processID, action: 'cancel' }))));
+  state = yield* sessions.followup('owner', { processID, action: 'write', cursor: state.cursor, data: 'answer\\n' });
+  let output = state.output;
+  while (state.status === 'running') {
+    state = yield* sessions.followup('owner', { processID, action: 'wait', cursor: state.cursor });
+    output += state.output;
+  }
+  assert.match(output, /got:answer/);
+  assert.equal(state.exitCode, 0);
+  const active = yield* sessions.start('owner', { ...input, timeout: 100 });
+  const timed = yield* sessions.followup('owner', { processID: active, action: 'wait', waitMs: 1000 });
+  if (timed.status === 'running') {
+    const end = yield* sessions.followup('owner', { processID: active, action: 'wait', cursor: timed.cursor });
+    assert.equal(end.status, 'timed-out');
+  } else assert.equal(timed.status, 'timed-out');
+  yield* sessions.disposeOwner('owner');
+  assert.ok(Exit.isFailure(yield* Effect.exit(sessions.followup('owner', { processID: active, action: 'wait' }))));
+})));
+`], {
+      env: {
+        PATH: process.env.PATH, PHINS_PROCESS_SESSION_PTY: "1",
+        PHINS_SANDBOX_POLICY: '{"mode":"read-only","network":"deny"}',
+      },
+      stdout: "pipe", stderr: "pipe", timeout: 12_000,
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ])
+    expect(code, stdout + stderr).toBe(0)
+  }, 15_000,
+)

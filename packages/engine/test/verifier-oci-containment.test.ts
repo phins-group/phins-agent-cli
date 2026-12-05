@@ -14,6 +14,9 @@ import { VerifierRegistry } from "../src/verification/registry"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
+// POSIX only: the OCI verifier runs on macOS and Linux.
+const posixOnly = process.platform === "win32"
+
 const it = testEffect(FileAccess.defaultLayer)
 const projectID = ProjectRegistry.ID.make("project_oci_containment_test")
 const projectRoot = AbsolutePath.make("/project")
@@ -366,7 +369,7 @@ const withTemporary = <A, E, R>(use: (directory: AbsolutePath) => Effect.Effect<
     (temporary) => Effect.promise(() => temporary[Symbol.asyncDispose]()),
   )
 
-describe("VerifierOciContainment", () => {
+describe.skipIf(posixOnly)("VerifierOciContainment", () => {
   it.effect("commits create identity before start and cleans container before subject and lease", () =>
     withTemporary((directory) =>
       Effect.gen(function* () {

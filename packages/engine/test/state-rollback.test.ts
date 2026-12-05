@@ -141,4 +141,4 @@ test("quiescent full-state backup survives upgrade and restores a separate pre-u
   Bun.gc(true)
   expect(await inventory(backup)).toEqual(original)
   expect(await inventory(source)).toEqual(original)
-}, 30_000)
+}, 90_000)

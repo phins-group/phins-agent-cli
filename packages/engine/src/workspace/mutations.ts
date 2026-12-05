@@ -128,7 +128,9 @@ export const layer = Layer.effect(
         return yield* new PathError({ path: input.path, reason: "location_escape" })
       }
 
-      if (LocalPolicy.enabled && !LocalPolicy.permitted(locationRoot, resolved.canonical, true))
+      // A scoped Folder command resolves its working directory for read-only sandbox execution.
+      const write = input.kind === "file" || !LocalPolicy.fileScoped
+      if (LocalPolicy.enabled && !LocalPolicy.permitted(locationRoot, resolved.canonical, write))
         return yield* new PathError({ path: input.path, reason: "location_escape" })
       const external = !lexicallyInternal
       const resource = external

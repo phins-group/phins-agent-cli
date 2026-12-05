@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/build.yml
       - packages/**
+      - scripts/eval/orbit-fixtures.ts
       - scripts/build-local.ts
       - scripts/standalone.ts
       - scripts/smoke-*.py
@@ -20,6 +21,7 @@ on:
     paths:
       - .github/workflows/build.yml
       - packages/**
+      - scripts/eval/orbit-fixtures.ts
       - scripts/build-local.ts
       - scripts/standalone.ts
       - scripts/smoke-*.py
@@ -87,6 +89,15 @@ jobs:
           pnpm --filter @phins/terminal exec bun test test/integration/uninstall.test.ts
       - name: Compile on the target operating system
         run: bun scripts/build-local.ts --target '${{ matrix.target }}'
+      - name: Verify Orbit host contracts against the compiled PHINs binary
+        if: runner.os != 'Windows'
+        run: bun scripts/eval/orbit-fixtures.ts --contract 'dist/${{ matrix.target }}/${{ matrix.binary }}'
+      - name: Verify opt-in Orbit workflow and budget contracts
+        if: runner.os != 'Windows'
+        env:
+          PHINS_FIXTURE_BUDGET_V2: '1'
+          PHINS_FIXTURE_WORKFLOW_V2: '1'
+        run: bun scripts/eval/orbit-fixtures.ts --contract 'dist/${{ matrix.target }}/${{ matrix.binary }}'
       - name: Verify the compiled binary in a real terminal
         run: python scripts/smoke-binary.py 'dist/${{ matrix.target }}/${{ matrix.binary }}'
       - name: Verify uninstall confirmation and filesystem boundaries

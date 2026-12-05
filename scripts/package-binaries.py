@@ -179,26 +179,17 @@ def main():
         for file in ("LICENSE", "NOTICE", "PROVENANCE.md", "THIRD_PARTY.md"):
             shutil.copyfile(ROOT / file, bundle / file)
         readme = (ROOT / "docs/BINARY_DISTRIBUTION.md").read_text()
-        for guide in ("QUICKSTART.md", "QUICKSTART_VALIDATION.md", "RUNTIME_SOURCE.md"):
+        for guide in ("QUICKSTART.md", "RUNTIME_SOURCE.md"):
             readme = readme.replace(f"]({guide})", f"](docs/{guide})")
         (bundle / "README.md").write_text(readme)
         (bundle / "notices").mkdir()
         for file in ("third-party-source-LICENSE", "seq-queue-LICENSE", "node-forge-LICENSE",
                      "packages__http-recorder__LICENSE", "dependency-licenses.json"):
             shutil.copyfile(ROOT / "notices" / file, bundle / "notices" / file)
-        # Keep referenced attribution evidence and its local documentation links.
-        demo_inputs = json.loads((ROOT / "examples/live/UPSTREAM.json").read_text())["files"]
-        demo_files = ["examples/live/ms-pr111/" + item["path"] for item in demo_inputs]
-        for file in (*demo_files, "examples/live/UPSTREAM.json", "examples/live/ms-pr111/license.md",
-                     "examples/live/ms-pr111-strict/test/regression.test.mjs",
-                     "configs/nebius.example.json", "scripts/demo.mjs",
-                     "docs/QUICKSTART.md", "docs/QUICKSTART_VALIDATION.md",
-                     "docs/SUBMISSION.md", "docs/ARCHITECTURE.md", "docs/BENCHMARK.md",
-                     "docs/JUDGING_GUIDE.md", "docs/LOCAL_OPERATION.md",
-                     "docs/DEMO_SCRIPT.md", "docs/BINARY_DISTRIBUTION.md",
-                     "scripts/smoke-binary.py", "scripts/smoke-windows.py", "scripts/smoke-uninstall.py", "scripts/package-binaries.py", "docs/evidence/live-20261014.json",
-                     "docs/evidence/ms-pr111.patch", "docs/evidence/ms-pr111-before.tap",
-                     "docs/evidence/ms-pr111-after.tap", "docs/evidence/ms-pr111-correction.tap"):
+        # Keep the configuration examples and their local documentation links.
+        for file in ("configs/nebius.example.json", "configs/providers.json",
+                     "docs/QUICKSTART.md", "docs/ARCHITECTURE.md", "docs/LOCAL_OPERATION.md", "docs/BINARY_DISTRIBUTION.md",
+                     "scripts/smoke-binary.py", "scripts/smoke-windows.py", "scripts/smoke-uninstall.py", "scripts/package-binaries.py"):
             target_file = bundle / file
             target_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, target_file)
@@ -217,10 +208,10 @@ def main():
                              reviewLimitations=review["limitations"])
             inventory_path.write_text(json.dumps(inventory, indent=2) + "\n")
             (bundle / "RELEASE_STATUS.txt").write_text(
-                "PHINS AGENT HACKATHON PREVIEW\n"
+                "PHINS AGENT PREVIEW\n"
                 "Keep all accompanying notices. Runtime sources are available with this release.\n"
                 "A completed build is not proof of coding-workflow qualification on this OS.\n"
-                "See docs/QUICKSTART.md and docs/QUICKSTART_VALIDATION.md.\n"
+                "See docs/QUICKSTART.md.\n"
                 "No API key, provider balance, hosted access or model weights are included.\n")
         else:
             (bundle / "REVIEW_STATUS.txt").write_text(

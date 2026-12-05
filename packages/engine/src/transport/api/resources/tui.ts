@@ -33,6 +33,7 @@ export const TuiContext = Schema.Struct({
   mcp: Schema.Record(Schema.String, Schema.Struct({
     status: Schema.String,
     error: Schema.optional(Schema.String),
+    tools: Schema.optional(Schema.Array(Schema.String)),
   })),
   formatter: Schema.optional(Schema.Array(Schema.Struct({
     name: Schema.String, extensions: Schema.Array(Schema.String), enabled: Schema.Boolean,

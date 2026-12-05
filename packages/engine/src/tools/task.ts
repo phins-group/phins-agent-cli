@@ -4,9 +4,14 @@ import { Effect, Layer, Schema } from "effect"
 import { ToolFailure } from "../inference/api"
 import { AgentRegistry } from "../agents/registry"
 import { PermissionPolicy } from "../security/permissions/service"
+import { Config } from "../settings/config"
+import * as LocalPolicy from "../security/launcher-policy"
 import * as Subtasks from "../sessions/run/subtasks"
 import { Tool } from "./definition"
 import { Tools } from "./registration"
+
+const Description = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))
+const Prompt = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32_000))
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -19,14 +24,8 @@ export const layer = Layer.effectDiscard(
           description:
             "Delegate a bounded foreground task to a local subagent (general or explore). Waits for its result; stopping the parent stops the child. No background execution or recursive delegation.",
           input: Schema.Struct({
-            description: Schema.String.check(
-              Schema.isMinLength(1),
-              Schema.isMaxLength(160),
-            ),
-            prompt: Schema.String.check(
-              Schema.isMinLength(1),
-              Schema.isMaxLength(32_000),
-            ),
+            description: Description,
+            prompt: Prompt,
             subagent_type: Schema.String.check(
               Schema.isMinLength(1),
               Schema.isMaxLength(128),
@@ -96,5 +95,45 @@ export const layer = Layer.effectDiscard(
         }),
       })
       .pipe(Effect.orDie)
+
+    const entries = yield* Config.Service.use(config => config.entries())
+    if (LocalPolicy.enabled || !Config.latest(entries, "experimental")?.parallel_explore) return
+    yield* tools.register({
+      explore: Tool.make({
+        description: "Run two to four independent, read-only codebase searches using Explore. Give each search a distinct question. The parent waits for the results and can stop all searches.",
+        input: Schema.Struct({
+          searches: Schema.Array(Schema.Struct({ description: Description, prompt: Prompt })).check(
+            Schema.isMinLength(2), Schema.isMaxLength(Subtasks.maxSubtasks),
+          ),
+        }),
+        output: Schema.Struct({
+          results: Schema.Array(Schema.Union([
+            Schema.Struct({ status: Schema.Literal("completed"), sessionID: Schema.String, text: Schema.String }),
+            Schema.Struct({ status: Schema.Literal("failed"), text: Schema.String }),
+          ])),
+        }),
+        execute: (input, context) => Effect.gen(function* () {
+          const runtime = yield* Subtasks.Current
+          const agent = yield* agents.resolve(AgentRegistry.ID.make("explore"))
+          const parent = yield* agents.resolve(context.agent)
+          if (!runtime || runtime.parentID !== context.sessionID || !agent || agent.hidden ||
+            agent.mode !== "subagent" || !parent)
+            return yield* new ToolFailure({ message: "Explore is unavailable for this session" })
+          for (const action of ["explore", "task"]) {
+            yield* permission.assert({
+              action, resources: [agent.id], save: [agent.id],
+              sessionID: context.sessionID, agent: context.agent,
+              source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+            })
+          }
+          const results = yield* runtime.explore(input.searches.map((search, index) => ({
+            ...search, parentID: context.sessionID,
+            key: `${context.assistantMessageID}:${context.toolCallID}:${index}`,
+            agent: agent.id, rules: parent.permissions,
+          })))
+          return { results }
+        }).pipe(Effect.mapError(error => new ToolFailure({ message: error.message }))),
+      }),
+    }).pipe(Effect.orDie)
   }),
 )

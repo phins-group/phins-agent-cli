@@ -11,17 +11,21 @@ export type ModelChoice = {
   recommended?: boolean
 }
 
-/** Keep the competition integration first without hiding configured providers. */
+// The preset config lists the models PHINs recommends on Nebius, its default first.
+const recommendedIDs = Object.keys(preset.providers.nebius.models)
+const presetModel = parseModelReference(preset.model)
+
+/** 0: recommended Nebius models, 1: other Nebius models, 2: other providers. */
 export function modelPriority(value: SelectedModel) {
-  if (value.providerID !== "nebius") return 3
-  const id = value.modelID.toLowerCase()
-  if (!id.startsWith("nvidia/")) return 2
-  return id.includes("nemotron") ? 0 : 1
+  if (value.providerID !== "nebius") return 2
+  return recommendedIDs.includes(value.modelID) ? 0 : 1
 }
 
-export function preferredNebiusModel(choices: readonly ModelChoice[]) {
+/** The preset default when offered with tools, otherwise the first recommended model in preset order. */
+export function recommendedModel(choices: readonly ModelChoice[]) {
   const candidates = choices.filter((item) => modelPriority(item.value) === 0 && item.supportsTools === true)
-  return candidates.find((item) => `${item.value.providerID}/${item.value.modelID}` === preset.model) ?? candidates[0]
+    .sort((a, b) => recommendedIDs.indexOf(a.value.modelID) - recommendedIDs.indexOf(b.value.modelID))
+  return candidates.find((item) => item.value.modelID === presetModel.modelID) ?? candidates[0]
 }
 
 export function parseModelReference(value: string) {

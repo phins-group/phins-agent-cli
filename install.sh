@@ -57,7 +57,7 @@ main() {
   [ -n "${HOME-}" ] || die 'HOME is not set.'
   case "$HOME" in /*) ;; *) die 'HOME must be an absolute path.' ;; esac
   umask 077
-  label=phins-0.1.2-local-$target
+  label=phins-0.2.0-local-$target
   base=$HOME/.local/share/phins-agent-cli
   bin=$HOME/.local/bin
   bundle=$base/$label
@@ -76,9 +76,9 @@ main() {
     cleanup() { rm -rf "$stage"; }
     trap cleanup 0
     trap 'exit 1' HUP INT TERM
-    printf 'Downloading PHINs Agent 0.1.2 for %s…\n' "$target"
+    printf 'Downloading PHINs Agent 0.2.0 for %s…\n' "$target"
     curl -fL --retry 2 --connect-timeout 15 --max-time 300 \
-      "https://github.com/phins-group/phins-agent-cli/releases/download/v0.1.2/$label.tar.gz" -o "$stage/release.tar.gz"
+      "https://github.com/phins-group/phins-agent-cli/releases/download/v0.2.0/$label.tar.gz" -o "$stage/release.tar.gz"
     [ "$(digest "$stage/release.tar.gz")" = "$archive_sha256" ] || die 'Archive checksum mismatch; nothing installed.'
     tar -tzf "$stage/release.tar.gz" > "$stage/files"
     awk -v prefix="$label/" 'index($0, prefix) != 1 || $0 ~ /(^|\/)\.\.(\/|$)/ { exit 1 }' "$stage/files" || die 'Unsafe archive paths.'

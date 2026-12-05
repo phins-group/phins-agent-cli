@@ -162,20 +162,27 @@ export async function readRegistration(directory: string) {
 }
 
 export async function discoverAgent(directory: string) {
-  const value = await readRegistration(directory)
-  if (!value || processIsStopped(value.pid)) return undefined
-  if (value.version !== InstallationVersion)
-    throw new Error(
-      "Agent đang chạy khác phiên bản. Kết thúc tác vụ trước khi mở bản mới.",
-    )
-  try {
-    await connectLocalService(registrationConnection(value))
-  } catch {
-    throw new Error(
-      "Agent của project chưa phản hồi nhưng tiến trình vẫn còn. Không tự mở runtime thứ hai.",
-    )
+  // A host that is shutting down closes its listener before it removes its registration, so an unanswered
+  // connection is retried briefly: the registration either disappears with the process or answers again.
+  const deadline = Date.now() + 5_000
+  for (;;) {
+    const value = await readRegistration(directory)
+    if (!value || processIsStopped(value.pid)) return undefined
+    if (value.version !== InstallationVersion)
+      throw new Error(
+        "Agent đang chạy khác phiên bản. Kết thúc tác vụ trước khi mở bản mới.",
+      )
+    try {
+      await connectLocalService(registrationConnection(value))
+      return value
+    } catch {
+      if (Date.now() >= deadline)
+        throw new Error(
+          "Agent của project chưa phản hồi nhưng tiến trình vẫn còn. Không tự mở runtime thứ hai.",
+        )
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
   }
-  return value
 }
 
 export async function registeredAgents() {

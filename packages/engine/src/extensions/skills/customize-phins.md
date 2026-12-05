@@ -6,6 +6,24 @@ modules. The commercial website schema describes a different edition; do not
 use it to generate configuration for this local build. Restart the agent after
 changing configuration; files are loaded once per opened location.
 
+The default agent is `phins`, the general agent. Launches with
+`PHINS_SAFE_MODE=1` (Orbit and reviewed demos) default to the coding agent
+`build`. Settings under `agents.build` apply only when `build` is selected:
+set `"default_agent": "build"` to keep it as the default, or move the settings
+to `agents.phins`.
+
+To lower cost, give helper work a cheaper model: `agents.explore.model` for
+search subagents and `agents.compaction.model` for automatic history summaries
+(use a model whose context window is at least the session model's). Both take
+`provider/model`; the main agent keeps its own model.
+
+The `python_env` tool installs PyPI packages into `.phins/python` after the
+user approves each new package (hash-locked, prebuilt wheels only). For
+unattended runs, allow it explicitly:
+`{ "action": "python_env", "resource": "*", "effect": "allow" }`. Headless
+`phins ask` declines approvals it cannot ask for. Launcher-managed runs
+(Orbit) do not offer this tool.
+
 ## Configuration
 
 Project files: `phins.json`, `phins.jsonc`, or `.phins/phins.json`.

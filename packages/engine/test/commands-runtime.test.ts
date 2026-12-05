@@ -2,7 +2,8 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "./fixture/tmpdir"
 
-test("native named commands are owned, bounded and never replay uncertain side effects", async () => {
+// The fixture commands are POSIX shell (printf, touch, sleep).
+test.skipIf(process.platform === "win32")("native named commands are owned, bounded and never replay uncertain side effects", async () => {
   await using fixture = await tmpdir()
   const child = Bun.spawn(
     [

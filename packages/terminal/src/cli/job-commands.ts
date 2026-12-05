@@ -1,0 +1,56 @@
+import { Argument, Flag } from "effect/unstable/cli"
+import { CommandTree } from "./command-tree"
+
+const project = () => Flag.string("project").pipe(Flag.optional)
+const selection = () => ({ project: project(), profile: Flag.string("profile").pipe(Flag.optional),
+  revision: Flag.integer("revision").pipe(Flag.optional), digest: Flag.string("digest").pipe(Flag.optional) })
+const execution = () => ({ model: Flag.string("model").pipe(Flag.optional),
+  at: Flag.string("at").pipe(Flag.optional), verificationOnly: Flag.boolean("verification-only"),
+  verify: Flag.string("verify").pipe(Flag.optional),
+  verificationMode: Flag.choice("verification-mode", ["workspace", "snapshot-read-only"]).pipe(Flag.optional) })
+const task = () => ({ ...selection(), task: Argument.string("task"), name: Flag.string("name"),
+  requestID: Flag.string("request-id").pipe(Flag.optional) })
+export const JobCommands = CommandTree.defineCommand("job", {
+  description: "Manage permission-scoped background jobs and durable approvals",
+  commands: [
+    CommandTree.defineCommand("inbox", { description: "List unread job outcomes and pending approvals", params: { project: project() } }),
+    CommandTree.defineCommand("acknowledge", { description: "Acknowledge a reviewed inbox digest; does not approve actions",
+      params: { id: Argument.string("job-id"), digest: Flag.string("digest"), project: project() } }),
+    CommandTree.defineCommand("recovery", { description: "Inspect checkpoints without replaying uncertain effects",
+      params: { id: Argument.string("job-id"), project: project() } }),
+    CommandTree.defineCommand("reconcile", { description: "Record manual recovery review, end the blocked job and revoke its grant; never replays effects",
+      params: { id: Argument.string("job-id"), digest: Flag.string("digest"), note: Flag.string("note"), project: project() } }),
+    CommandTree.defineCommand("watch", { description: "Keep this project's host available and observe job attention; Ctrl+C stops watching",
+      params: { project: project(), notify: Flag.boolean("notify") } }),
+    CommandTree.defineCommand("startup", { description: "Print a launchd, systemd or Windows Task Scheduler definition; does not install or activate it",
+      params: { project: project(), platform: Flag.choice("platform", ["darwin", "linux", "win32"]), notify: Flag.boolean("notify") } }),
+    CommandTree.defineCommand("preflight", { description: "Check a profile against this workspace and OS sandbox", params: selection() }),
+    CommandTree.defineCommand("prepare", { description: "Save a named task and job-bound grant without executing it",
+      params: task() }),
+    CommandTree.defineCommand("run", { description: "Prepare and start a background job; --verify accepts comma-separated profile process-rule IDs",
+      params: { ...task(), ...execution() } }),
+    CommandTree.defineCommand("start", { description: "Start a prepared job in the background",
+      params: { id: Argument.string("job-id"), project: project(), ...execution() } }),
+    CommandTree.defineCommand("list", { params: { project: project() } }),
+    CommandTree.defineCommand("show", { params: { id: Argument.string("job-id"), project: project() } }),
+    CommandTree.defineCommand("artifacts", { description: "List retained output candidate metadata without file contents",
+      params: { id: Argument.string("job-id"), project: project() } }),
+    CommandTree.defineCommand("artifact", { description: "Review a candidate's exact before/after text; does not import it",
+      params: { id: Argument.string("job-id"), digest: Argument.string("candidate-digest"), project: project() } }),
+    CommandTree.defineCommand("revoke", { params: { id: Argument.string("job-id"), reason: Flag.string("reason"), project: project() } }),
+    CommandTree.defineCommand("import", { description: "Explicitly import selected candidate files; --paths-json is a JSON array of exact relative paths",
+      params: { id: Argument.string("job-id"), digest: Argument.string("candidate-digest"), pathsJson: Flag.string("paths-json"), project: project() } }),
+    CommandTree.defineCommand("status", { params: { id: Argument.string("job-id"), project: project() } }),
+    CommandTree.defineCommand("approvals", { description: "Show concrete actions waiting for approval",
+      params: { id: Argument.string("job-id"), project: project() } }),
+    CommandTree.defineCommand("approve", { description: "Approve exactly one checkpoint; does not remember project-wide permission",
+      params: { id: Argument.string("job-id"), requestID: Argument.string("approval-id"),
+        digest: Flag.string("digest").pipe(Flag.optional), project: project() } }),
+    CommandTree.defineCommand("deny", { params: { id: Argument.string("job-id"), requestID: Argument.string("approval-id"),
+      digest: Flag.string("digest").pipe(Flag.optional), project: project() } }),
+    CommandTree.defineCommand("resume", { description: "Continue a blocked job only when no side effect is uncertain",
+      params: { id: Argument.string("job-id"), project: project() } }),
+    CommandTree.defineCommand("cancel", { description: "Revoke admission, stop active execution and await cleanup",
+      params: { id: Argument.string("job-id"), reason: Flag.string("reason"), project: project() } }),
+  ],
+})

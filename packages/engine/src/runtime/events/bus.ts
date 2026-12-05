@@ -67,6 +67,8 @@ export interface PublishOptions {
   readonly id?: ID
   readonly metadata?: Record<string, unknown>
   readonly location?: Location.Ref
+  /** Local precondition checked in the durable transaction before projection. */
+  readonly guard?: Effect.Effect<void>
   /** Local operational projection committed atomically with a new durable event. Not replayed or serialized. */
   readonly commit?: (seq: number) => Effect.Effect<void>
 }
@@ -439,6 +441,7 @@ export const layerWith = (options?: LayerOptions) =>
           readonly nextOwnerID?: string
         },
         commit?: (seq: number) => Effect.Effect<void>,
+        guard?: Effect.Effect<void>,
       ) {
         return Effect.gen(function* () {
           const durable = definition?.durable
@@ -575,6 +578,7 @@ export const layerWith = (options?: LayerOptions) =>
                               version: durable.version,
                             },
                           } as Payload
+                          if (guard) yield* guard
                           for (const projector of list) {
                             yield* projector(committed)
                           }
@@ -644,10 +648,11 @@ export const layerWith = (options?: LayerOptions) =>
         definition: DefinitionSnapshot,
         event: Payload<D>,
         commit?: PublishOptions["commit"],
+        guard?: PublishOptions["guard"],
       ) {
         return Effect.gen(function* () {
           const durable = definition.durable
-          if (!durable && commit)
+          if (!durable && (commit || guard))
             return yield* Effect.die(
               new InvalidDurableEventError({
                 type: event.type,
@@ -655,7 +660,7 @@ export const layerWith = (options?: LayerOptions) =>
               }),
             )
           if (durable) {
-            const committed = yield* commitDurableEvent(definition, event as Payload, undefined, commit)
+            const committed = yield* commitDurableEvent(definition, event as Payload, undefined, commit, guard)
             if (committed) {
               event = {
                 ...event,
@@ -729,6 +734,7 @@ export const layerWith = (options?: LayerOptions) =>
               data,
             } as Payload<D>,
             options?.commit,
+            options?.guard,
           )
         })
       }

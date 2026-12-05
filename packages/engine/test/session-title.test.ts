@@ -22,6 +22,9 @@ test("terminal escapes and direction controls cannot become session titles", () 
   expect(titleFromPrompt("\x1b[31mFix\x1b[0m \x1b]0;hidden title\x07tests\u202e\0"))
     .toBe("Fix tests")
   expect(titleFromPrompt("\x1b[31m\x1b[0m")).toBeUndefined()
+  expect(titleFromPrompt("Fix \x1b]0;hidden\x1b\\tests")).toBe("Fix tests")
+  expect(titleFromPrompt("Fix \u009d0;hidden\u009ctests")).toBe("Fix tests")
+  expect(titleFromPrompt("Fix tests\x1b]0;unterminated private title")).toBe("Fix tests")
 })
 
 test("only generated timestamp placeholders are eligible for automatic naming", () => {

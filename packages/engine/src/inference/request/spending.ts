@@ -12,9 +12,11 @@ export interface Policy {
   endpoint: string
   model: string
   inputPerMillion: number
+  cacheReadPerMillion?: number
   outputPerMillion: number
   maxOutputTokens: number
   maxRequestBytes: number
+  protocol?: "chat" | "responses"
 }
 const launcherLedger = process.env.PHINS_SPENDING_LEDGER
 const fail = () => new Error("Inference allowance unavailable, invalid or exhausted; no request sent")
@@ -27,6 +29,9 @@ const validate = (p: Policy) => {
     !p.model || ![p.limitUSD, p.priorUSD, p.inputPerMillion, p.outputPerMillion].every(
       (n) => Number.isFinite(n) && n >= 0 && Number.isSafeInteger(units(n)),
     ) || p.limitUSD <= 0 || p.priorUSD > p.limitUSD || p.inputPerMillion <= 0 || p.outputPerMillion <= 0 ||
+    (p.protocol !== undefined && p.protocol !== "chat" && p.protocol !== "responses") ||
+    (p.cacheReadPerMillion !== undefined && (!Number.isFinite(p.cacheReadPerMillion) ||
+      p.cacheReadPerMillion < 0 || p.cacheReadPerMillion > p.inputPerMillion)) ||
     !count(p.maxOutputTokens) || p.maxOutputTokens < 1 || p.maxOutputTokens > 1_000_000 ||
     !count(p.maxRequestBytes) || p.maxRequestBytes < 1 || p.maxRequestBytes > 8_000_000)
     throw fail()
@@ -73,6 +78,24 @@ export function status(file: string) {
   } finally { db.close() }
 }
 
+const responseFields = new Set(["model", "stream", "store", "instructions", "input", "tools",
+  "tool_choice", "max_output_tokens", "temperature"])
+const promptRoles = new Set(["user", "assistant", "system", "developer"])
+const localToolChoice = (choice: unknown) => choice === undefined || choice === "auto" || choice === "required" ||
+  choice === "none" || typeof choice === "object" && choice !== null &&
+    "type" in choice && choice.type === "function" && "name" in choice && typeof choice.name === "string"
+const textResponses = (body: Record<string, unknown>) =>
+  body.store === false && Object.keys(body).every(key => responseFields.has(key)) &&
+  (body.instructions === undefined || typeof body.instructions === "string") &&
+  Array.isArray(body.input) && body.input.every(item => item &&
+    ((item.type === "message" && promptRoles.has(item.role) && typeof item.content === "string") ||
+      (item.type === "function_call" && typeof item.call_id === "string" &&
+        typeof item.name === "string" && typeof item.arguments === "string") ||
+      (item.type === "function_call_output" && typeof item.call_id === "string" && typeof item.output === "string"))) &&
+  localToolChoice(body.tool_choice) &&
+  (body.tools === undefined || Array.isArray(body.tools) && body.tools.every(tool =>
+    tool?.type === "function" && typeof tool.name === "string"))
+
 /** Validates the actual wire body after all request/config overlays. */
 export function reserve(file: string, request: HttpClientRequest.HttpClientRequest) {
   const db = open(file)
@@ -83,11 +106,13 @@ export function reserve(file: string, request: HttpClientRequest.HttpClientReque
         request.body._tag !== "Uint8Array" || request.body.body.byteLength > p.maxRequestBytes) throw fail()
       const wire = new TextDecoder().decode(request.body.body)
       const body = JSON.parse(wire)
-      const outputs = [body.max_tokens, body.max_completion_tokens].filter((x) => x !== undefined)
+      const responses = p.protocol === "responses"
+      const outputs = (responses ? [body.max_output_tokens] : [body.max_tokens, body.max_completion_tokens])
+        .filter((x) => x !== undefined)
       if (body.model !== p.model || body.stream !== true || (body.n !== undefined && body.n !== 1) ||
         outputs.length !== 1 || !count(outputs[0]) || outputs[0] < 1 || outputs[0] > p.maxOutputTokens ||
-        !Array.isArray(body.messages) || body.messages.some((m: { content?: unknown }) =>
-          m.content !== null && m.content !== undefined && typeof m.content !== "string") ||
+        (responses ? !textResponses(body) : !Array.isArray(body.messages) || body.messages.some((m: { content?: unknown }) =>
+          m.content !== null && m.content !== undefined && typeof m.content !== "string")) ||
         body.audio !== undefined || body.modalities !== undefined) throw fail()
       // Byte-based conservative text token estimate, with protocol overhead.
       // No cache discount; multimodal and multiple-completion requests are refused.
@@ -113,7 +138,10 @@ export function settle(file: string, id: string, usage: Usage | undefined) {
         "SELECT reserved, settled FROM charges WHERE id=?",
       ).get(id)
       if (!row || row.settled) return
-      const actual = units((usage.inputTokens! * p.inputPerMillion + usage.outputTokens! * p.outputPerMillion) / 1e6)
+      const cached = usage.cacheReadInputTokens
+      const discount = p.cacheReadPerMillion !== undefined && count(cached) && cached <= usage.inputTokens!
+        ? cached * (p.inputPerMillion - p.cacheReadPerMillion) : 0
+      const actual = units((usage.inputTokens! * p.inputPerMillion + usage.outputTokens! * p.outputPerMillion - discount) / 1e6)
       // If the upstream exceeds the estimate, record it and exhaust the allowance.
       const charged = actual > row.reserved ? Math.max(actual, units(p.limitUSD)) : actual
       db.query("UPDATE charges SET charged=?, settled=1 WHERE id=?").run(charged, id)

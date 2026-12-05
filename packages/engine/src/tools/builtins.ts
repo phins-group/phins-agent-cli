@@ -10,6 +10,7 @@ import { GlobTool } from "./files/glob"
 import { GrepTool } from "./files/grep"
 import { QuestionTool } from "./question"
 import { ReadTool } from "./files/read"
+import { RepoOverviewTool } from "./files/repo-overview"
 import { ReadToolFileSystem } from "./files/reader"
 import { SkillTool } from "./skill"
 import { TodoWriteTool } from "./planning"
@@ -18,6 +19,9 @@ import { WebSearchTool } from "./web/search"
 import { WriteTool } from "./files/write"
 import { FormatTool } from "./files/format"
 import { TaskTool } from "./task"
+import { PlanModeTool } from "./plan-mode"
+import { PythonEnvTool } from "./python-env"
+import { RoutineTool } from "./routine"
 
 /**
  * Composes only the shipped Location-scoped built-in tool layers.
@@ -28,7 +32,7 @@ import { TaskTool } from "./task"
  *
  * TODO: Port the remaining launch-follow-up leaves deliberately: edit fuzzy
  * parity,
- * repo_clone, repo_overview, plan_exit, and Rune/code mode. Keep MCP and plugin
+ * repo_clone and Rune/code mode. Keep MCP and plugin
  * registrations separate from this static built-in list.
  */
 export const locationLayer = Layer.mergeAll(
@@ -40,6 +44,7 @@ export const locationLayer = Layer.mergeAll(
   GrepTool.layer,
   QuestionTool.layer,
   ReadTool.layer.pipe(Layer.provide(ReadToolFileSystem.layer)),
+  RepoOverviewTool.layer,
   SkillTool.layer,
   TodoWriteTool.layer,
   WebFetchTool.layer,
@@ -47,4 +52,7 @@ export const locationLayer = Layer.mergeAll(
   WriteTool.layer,
   FormatTool.layer,
   TaskTool.layer,
+  PlanModeTool.layer,
+  PythonEnvTool.layer,
+  RoutineTool.layer,
 ).pipe(Layer.provideMerge(ProcessSessions.layer))

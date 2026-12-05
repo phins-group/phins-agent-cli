@@ -10,6 +10,8 @@ import {
 } from "../../src/agent/registry"
 
 afterEach(() => mock.restore())
+// These cases mock POSIX modes and owners. Windows registry privacy uses ACLs, covered by runtime-privacy.test.ts.
+const posix = test.skipIf(process.platform === "win32")
 
 const registration = (directory: string): AgentRegistration => ({
   protocol: "phins.agent-runtime.v1",
@@ -63,7 +65,7 @@ function fixture() {
   return { add, files, handles, directoryInfo, fileInfo, lstat, readdir, open }
 }
 
-test("registry discovery validates each private file once and preserves order", async () => {
+posix("registry discovery validates each private file once and preserves order", async () => {
   const io = fixture()
   const second = registration("/project-second"),
     first = registration("/project-first")
@@ -83,7 +85,7 @@ test("registry discovery validates each private file once and preserves order", 
   }
 })
 
-test("direct reads accept a private server registration at the size limit", async () => {
+posix("direct reads accept a private server registration at the size limit", async () => {
   const io = fixture()
   const value = { ...registration("/project"), mode: "server" as const }
   io.add(value)
@@ -93,7 +95,7 @@ test("direct reads accept a private server registration at the size limit", asyn
   expect(io.handles[0]!.close).toHaveBeenCalledTimes(1)
 })
 
-test("discovery rechecks directory privacy after reading an entry", async () => {
+posix("discovery rechecks directory privacy after reading an entry", async () => {
   const io = fixture()
   io.add(registration("/project"))
   io.lstat.mockResolvedValueOnce(
@@ -107,7 +109,7 @@ test("discovery rechecks directory privacy after reading an entry", async () => 
   expect(io.handles[0]!.close).toHaveBeenCalledTimes(1)
 })
 
-test("discovery skips an entry if its registry was removed during the read", async () => {
+posix("discovery skips an entry if its registry was removed during the read", async () => {
   const io = fixture()
   io.add(registration("/project"))
   io.lstat.mockResolvedValueOnce(
@@ -118,7 +120,7 @@ test("discovery skips an entry if its registry was removed during the read", asy
   expect(io.handles[0]!.close).toHaveBeenCalledTimes(1)
 })
 
-test("missing registry files are ignored without replacing them", async () => {
+posix("missing registry files are ignored without replacing them", async () => {
   const io = fixture()
   expect(await readRegistration("/missing")).toBeUndefined()
   expect(io.open).toHaveBeenCalledTimes(1)
@@ -131,7 +133,7 @@ test("missing registry files are ignored without replacing them", async () => {
   expect(io.readdir).not.toHaveBeenCalled()
 })
 
-test("discovery rejects filenames that do not match the registered project", async () => {
+posix("discovery rejects filenames that do not match the registered project", async () => {
   const io = fixture()
   const value = registration("/project")
   io.files.set(`${projectKey("/other-project")}.json`, JSON.stringify(value))
@@ -140,7 +142,7 @@ test("discovery rejects filenames that do not match the registered project", asy
   expect(io.handles[0]!.close).toHaveBeenCalledTimes(1)
 })
 
-test.each([
+posix.each([
   { protocol: "wrong" },
   { id: "not-a-generation" },
   { pid: 0 },
@@ -166,7 +168,7 @@ test.each([
     expect(handle.close).toHaveBeenCalledTimes(1)
 })
 
-test.each([
+posix.each([
   "not JSON containing a credential",
   JSON.stringify({ url: "invalid" }),
 ])(
@@ -183,7 +185,7 @@ test.each([
   },
 )
 
-test.each([
+posix.each([
   { mode: 0o644 },
   { size: 16_385 },
   { isFile: () => false },
@@ -197,7 +199,7 @@ test.each([
   expect(io.handles[0]!.close).toHaveBeenCalledTimes(1)
 })
 
-test.each([
+posix.each([
   { mode: 0o755 },
   { isDirectory: () => false },
   { isSymbolicLink: () => true },
@@ -210,7 +212,7 @@ test.each([
   expect(io.open).not.toHaveBeenCalled()
 })
 
-test("open failures do not expose paths or credentials", async () => {
+posix("open failures do not expose paths or credentials", async () => {
   const io = fixture()
   io.open.mockRejectedValue(
     Object.assign(new Error("private path and credential"), { code: "ELOOP" }),

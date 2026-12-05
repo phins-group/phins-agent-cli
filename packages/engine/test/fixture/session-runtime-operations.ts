@@ -33,11 +33,13 @@ await Effect.gen(function* () {
     yield* locations.contextEffect(persisted.location),
   )
   yield* Effect.gen(function* () {
-    yield* (yield* AgentRegistry.Service).transform((draft) =>
+    yield* (yield* AgentRegistry.Service).transform((draft) => {
+      // Pin the agent this fixture grants, as `default_agent` in configuration would.
+      draft.default(AgentRegistry.defaultID)
       draft.update(AgentRegistry.defaultID, (agent) => {
         agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
-      }),
-    )
+      })
+    })
     yield* (yield* SkillRegistry.Service).transform((draft) =>
       draft.source({
         type: "embedded",

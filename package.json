@@ -1,6 +1,6 @@
 {
   "name": "phins-agent-cli",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "Apache-2.0 AND MIT",
@@ -14,10 +14,6 @@
     "cli": "bun scripts/local-agent.ts",
     "tui": "bun scripts/local-agent.ts",
     "dev": "bun scripts/local-agent.ts",
-    "demo:prepare": "node scripts/demo.mjs prepare",
-    "demo:test": "node scripts/demo.mjs test",
-    "demo:setup": "node scripts/demo.mjs setup",
-    "demo:tui": "node scripts/demo.mjs tui",
     "build": "bun scripts/build-local.ts",
     "build:all": "bun scripts/build-local.ts --all",
     "build:package": "python3 scripts/package-binaries.py",
@@ -25,6 +21,7 @@
     "test": "bun scripts/test-local.ts",
     "test:cli": "pnpm --filter @phins/terminal test",
     "test:core": "pnpm --filter @phins/engine test",
+    "skills:check": "bun scripts/validate-skills.mjs && bun scripts/validate-skills.mjs packages/engine/src/extensions/skills/general",
     "source:check": "node scripts/check-source.mjs",
     "test:source": "node --test scripts/check-source.test.mjs",
     "test:coding": "pnpm --filter @phins/terminal exec bun test test/integration/coding.test.ts"

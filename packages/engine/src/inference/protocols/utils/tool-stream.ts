@@ -65,6 +65,9 @@ const inputDelta = (tool: PendingTool, text: string) =>
 
 const toolCall = (route: string, tool: PendingTool, inputOverride?: string) =>
   parseToolInput(route, tool.name, inputOverride ?? tool.input).pipe(
+    // Malformed model arguments stay a tool call with the raw text as input, so tool settlement
+    // reports the problem to the model and it can retry, instead of the whole run failing.
+    Effect.catch(() => Effect.succeed<unknown>(inputOverride ?? tool.input)),
     Effect.map(
       (input): ToolCall =>
         LLMEvent.toolCall({
@@ -118,7 +121,7 @@ export const appendOrStart = <K extends StreamKey>(
   route: string,
   tools: State<K>,
   key: K,
-  delta: { readonly id?: string; readonly name?: string; readonly text: string },
+  delta: { readonly id?: string; readonly name?: string; readonly text: string; readonly providerMetadata?: ProviderMetadata },
   missingToolMessage: string,
 ): AppendOutcome<K> | LLMError => {
   const current = tools[key]
@@ -131,10 +134,10 @@ export const appendOrStart = <K extends StreamKey>(
     name,
     input: `${current?.input ?? ""}${delta.text}`,
     providerExecuted: current?.providerExecuted,
-    providerMetadata: current?.providerMetadata,
+    providerMetadata: delta.providerMetadata ?? current?.providerMetadata,
   }
   if (current && delta.text.length === 0 && current.id === id && current.name === name)
-    return { tools, tool: current, events: [] }
+    return { tools: delta.providerMetadata ? { ...tools, [key]: tool } : tools, tool, events: [] }
   return appendTool(tools, key, tool, delta.text)
 }
 

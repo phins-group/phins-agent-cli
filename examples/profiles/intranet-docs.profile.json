@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 6,
+  "id": "example.intranet-docs",
+  "name": "Read internal documentation",
+  "description": "Read workspace files and fetch documentation from one internal HTTP origin and explicit private IPv4 ranges. Replace the example origin and CIDR before use.",
+  "revision": 1,
+  "permissions": {
+    "unmatched": "deny",
+    "rules": [
+      {
+        "id": "workspace-read",
+        "type": "filesystem",
+        "effect": "allow",
+        "root": "workspace",
+        "paths": ["**"],
+        "access": ["read"]
+      },
+      {
+        "id": "intranet-docs",
+        "type": "http",
+        "effect": "allow",
+        "method": "GET",
+        "origin": "https://docs.internal.example",
+        "pathPrefix": "/guide",
+        "addressSpace": "private",
+        "cidrs": ["10.42.0.0/16"]
+      }
+    ]
+  },
+  "execution": {
+    "sandbox": "required",
+    "processNetwork": "deny",
+    "environment": "minimal",
+    "processFilesystem": "read-only"
+  },
+  "defaults": {
+    "limits": {
+      "maxModelCalls": 30,
+      "maxEstimatedTokens": 100000,
+      "maxActiveSeconds": 600,
+      "maxElapsedSeconds": 3600,
+      "maxProcessSeconds": 60
+    },
+    "approval": {
+      "onRequired": "suspend-job",
+      "requestTimeoutSeconds": 3600
+    }
+  }
+}

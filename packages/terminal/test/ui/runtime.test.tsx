@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
+import path from "node:path"
 import { testRender } from "@opentui/solid"
 import { abbreviateHome } from "../../src/tui/platform/paths"
 import { TuiPathsProvider, useTuiPaths } from "../../src/tui/state/environment"
 
 test("abbreviates paths within home boundaries", () => {
   expect(abbreviateHome("/home/test", "/home/test")).toBe("~")
-  expect(abbreviateHome("/home/test/project", "/home/test")).toBe("~/project")
+  expect(abbreviateHome("/home/test/project", "/home/test")).toBe(`~${path.sep}project`)
   expect(abbreviateHome("/home/tester/project", "/home/test")).toBe("/home/tester/project")
   expect(abbreviateHome("/tmp/project", "/home/test")).toBe("/tmp/project")
 })

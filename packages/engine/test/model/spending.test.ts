@@ -7,17 +7,20 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstab
 import { initialize, reserve, settle, status, track, type Policy } from "../../src/inference/request/spending"
 import { RequestExecutor } from "../../src/inference/request/executor"
 import { LLMEvent, Usage } from "../../src/inference/schema"
+
+// POSIX only: the spending ledger checks POSIX file modes and fails closed on Windows.
+const posixOnly = process.platform === "win32"
 const policy: Policy = { limitUSD: 0.03, priorUSD: 0.001, endpoint: "https://fixture.invalid/chat",
   model: "fixture", inputPerMillion: 1, outputPerMillion: 2, maxOutputTokens: 1000, maxRequestBytes: 20000 }
 const request = (patch = {}) => HttpClientRequest.post(policy.endpoint).pipe(HttpClientRequest.bodyText(JSON.stringify({
   model: policy.model, stream: true, max_tokens: 1000, messages: [{ role: "user", content: "Fix fixture" }], ...patch,
 }), "application/json"))
-async function fixture(run: (file: string) => Promise<void> | void) {
+async function fixture(run: (file: string) => Promise<void> | void, selected = policy) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "phins-spending-")))
   const file = path.join(root, "budget.db")
-  try { initialize(file, policy); await run(file) } finally { await fs.rm(root, { recursive: true, force: true }) }
+  try { initialize(file, selected); await run(file) } finally { await fs.rm(root, { recursive: true, force: true }) }
 }
-test("allowance persists actual usage; initialization cannot reset it", () => fixture((file) => {
+test.skipIf(posixOnly)("allowance persists actual usage; initialization cannot reset it", () => fixture((file) => {
   const id = reserve(file, request())
   expect(status(file).committedUSD).toBeGreaterThan(0.01)
   settle(file, id, new Usage({ inputTokens: 100, outputTokens: 20 }))
@@ -26,7 +29,7 @@ test("allowance persists actual usage; initialization cannot reset it", () => fi
   expect(status(file).committedUSD).toBeCloseTo(0.00114, 8)
   expect(() => initialize(file, { ...policy, limitUSD: 10 })).toThrow()
 }))
-test("unknown usage and retries retain reservations and stop before cap", () => fixture((file) => {
+test.skipIf(posixOnly)("unknown usage and retries retain reservations and stop before cap", () => fixture((file) => {
   const id = reserve(file, request())
   const charged = status(file).committedUSD
   settle(file, id, new Usage({ inputTokens: 100 }))
@@ -36,7 +39,7 @@ test("unknown usage and retries retain reservations and stop before cap", () => 
   expect(status(file).committedUSD).toBeLessThanOrEqual(policy.limitUSD)
   expect(status(file).uncertain).toBe(2)
 }))
-test("wire overlays cannot bypass pinned model, endpoint, text or output caps", () => fixture((file) => {
+test.skipIf(posixOnly)("wire overlays cannot bypass pinned model, endpoint, text or output caps", () => fixture((file) => {
   for (const patch of [{ model: "other" }, { max_tokens: 1001 }, { max_tokens: null },
     { max_completion_tokens: 2000 }, { n: 2 }, { stream: false },
     { messages: [{ content: [{ type: "image_url", image_url: "data:private" }] }] }])
@@ -44,7 +47,7 @@ test("wire overlays cannot bypass pinned model, endpoint, text or output caps", 
   expect(() => reserve(file, request().pipe(HttpClientRequest.setUrl("https://other.invalid/chat")))).toThrow()
   expect(status(file).committedUSD).toBe(policy.priorUSD)
 }))
-test("invalid prices, missing ledger, symlinks and permissive storage fail closed", () => fixture(async (file) => {
+test.skipIf(posixOnly)("invalid prices, missing ledger, symlinks and permissive storage fail closed", () => fixture(async (file) => {
   expect(() => initialize(file + "bad", { ...policy, outputPerMillion: 0 })).toThrow()
   expect(() => reserve(file + "missing", request())).toThrow()
   await fs.symlink(file, file + "link")
@@ -52,13 +55,46 @@ test("invalid prices, missing ledger, symlinks and permissive storage fail close
   await fs.chmod(file, 0o644)
   expect(() => reserve(file, request())).toThrow()
 }))
-test("reported usage above reserve exhausts future allowance", () => fixture((file) => {
+test.skipIf(posixOnly)("reported usage above reserve exhausts future allowance", () => fixture((file) => {
   const id = reserve(file, request())
   settle(file, id, new Usage({ inputTokens: 20000, outputTokens: 2000 }))
   expect(status(file).committedUSD).toBeGreaterThanOrEqual(policy.limitUSD)
   expect(() => reserve(file, request())).toThrow()
 }))
-test("actual executor retries each reserve; only completed response settles", () => fixture(async (file) => {
+test.skipIf(posixOnly)("verified cache reads discount settlement only", () => {
+  let reserved = 0
+  const usage = new Usage({ inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 80 })
+  return fixture((file) => {
+    reserve(file, request())
+    reserved = status(file).committedUSD
+  }).then(() => fixture((file) => {
+    const id = reserve(file, request())
+    expect(status(file).committedUSD).toBe(reserved)
+    settle(file, id, usage)
+    expect(status(file).committedUSD).toBeCloseTo(0.001076, 9)
+    settle(file, reserve(file, request()),
+      new Usage({ inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 101 }))
+    expect(status(file).committedUSD).toBeCloseTo(0.001216, 9)
+  }, { ...policy, cacheReadPerMillion: 0.2 }))
+})
+test.skipIf(posixOnly)("Responses allowance pins its route, output cap and local function tools", () => fixture((file) => {
+  const endpoint = "https://fixture.invalid/responses"
+  const response = (patch = {}) => HttpClientRequest.post(endpoint).pipe(
+    HttpClientRequest.bodyText(JSON.stringify({
+      model: policy.model, stream: true, store: false, max_output_tokens: 100,
+      input: [{ type: "message", role: "user", content: "Inspect fixture" }], ...patch,
+    }), "application/json"))
+  for (const patch of [{ store: true }, { max_output_tokens: 1001 }, { previous_response_id: "remote-state" },
+    { tools: [{ type: "web_search" }] }, { tool_choice: { type: "file_search" } },
+    { input: [{ type: "message", role: "user", content: [{ type: "input_image" }] }] }])
+    expect(() => reserve(file, response(patch))).toThrow()
+  expect(() => reserve(file, request())).toThrow()
+  expect(() => reserve(file, request().pipe(HttpClientRequest.setUrl(endpoint)))).toThrow()
+  expect(status(file).committedUSD).toBe(policy.priorUSD)
+  settle(file, reserve(file, response()), new Usage({ inputTokens: 100, outputTokens: 10 }))
+  expect(status(file).committedUSD).toBeCloseTo(0.00112, 9)
+}, { ...policy, endpoint: "https://fixture.invalid/responses", protocol: "responses" }))
+test.skipIf(posixOnly)("actual executor retries each reserve; only completed response settles", () => fixture(async (file) => {
   let sends = 0
   const http = RequestExecutor.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient,
     HttpClient.make((req) => Effect.sync(() => {
@@ -74,7 +110,7 @@ test("actual executor retries each reserve; only completed response settles", ()
   expect(status(file).uncertain).toBe(1)
   expect(status(file).committedUSD).toBeGreaterThan(0.01)
 }))
-test("stream failure after finish cannot free its reservation", () => fixture(async (file) => {
+test.skipIf(posixOnly)("stream failure after finish cannot free its reservation", () => fixture(async (file) => {
   const http = RequestExecutor.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient,
     HttpClient.make((req) => Effect.succeed(HttpClientResponse.fromWeb(req, new Response("ok")))),
   )))
@@ -87,7 +123,7 @@ test("stream failure after finish cannot free its reservation", () => fixture(as
   expect(status(file).committedUSD).toBeGreaterThan(0.01)
 }))
 
-test("independent processes share reservations and cannot reset on restart", () => fixture(async (file) => {
+test.skipIf(posixOnly)("independent processes share reservations and cannot reset on restart", () => fixture(async (file) => {
   const module = path.resolve(import.meta.dir, "../../src/inference/request/spending.ts")
   const script = `
     import { reserve } from ${JSON.stringify(module)};

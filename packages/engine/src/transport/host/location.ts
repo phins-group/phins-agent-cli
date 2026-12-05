@@ -10,12 +10,28 @@ import { Workspace as WorkspaceIdentity } from "../../contracts/workspace/worksp
 import { Effect, Layer } from "effect"
 import { HttpServerRequest } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
+import { ProjectRegistry } from "../../workspace/projects/service"
 
 export type LocationServices = Layer.Success<ReturnType<(typeof LocationServiceRegistry)["get"]>>
 
 export class LocationMiddleware extends HttpApiMiddleware.Service<LocationMiddleware, { provides: LocationServices }>()(
   "@phins/HttpApiLocation",
 ) {}
+
+/** Management and preflight resolve identity without loading project plugins/tools/providers. */
+export class IdentityLocationMiddleware extends HttpApiMiddleware.Service<IdentityLocationMiddleware, { provides: Location.Service }>()(
+  "@phins/HttpApiLocationIdentity",
+) {}
+
+export const identityLayer = Layer.effect(IdentityLocationMiddleware, Effect.gen(function* () {
+  const projects = yield* ProjectRegistry.Service
+  return IdentityLocationMiddleware.of((effect) => Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    return yield* effect.pipe(Effect.provide(Location.layer(ref(request)).pipe(
+      Layer.provide(Layer.succeed(ProjectRegistry.Service, projects)),
+    )))
+  }))
+})).pipe(Layer.provide(ProjectRegistry.defaultLayer))
 
 export function response<A, E, R>(data: Effect.Effect<A, E, R>) {
   return Effect.gen(function* () {

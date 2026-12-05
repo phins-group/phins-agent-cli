@@ -1,0 +1,22 @@
+{
+  "rules": "Drop exact duplicate rows; revenue = quantity x unit_price_vnd for completed orders only; blank region counts as Unknown; rates are over unique orders, rounded to 4 decimals.",
+  "rows_in_file": 43,
+  "duplicate_rows": 1,
+  "orders": 42,
+  "completed_orders": 31,
+  "total_revenue_vnd": 15790000,
+  "revenue_by_month_vnd": {
+    "2026-09": 4725000,
+    "2026-10": 4735000,
+    "2026-11": 6330000
+  },
+  "revenue_by_region_vnd": {
+    "Hà Nội": 4285000,
+    "TP.HCM": 5935000,
+    "Unknown": 240000,
+    "Đà Nẵng": 5330000
+  },
+  "top_product_by_revenue": "Cà phê rang xay 500g",
+  "cancellation_rate": 0.2143,
+  "refund_rate": 0.0476
+}

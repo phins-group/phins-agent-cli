@@ -24,7 +24,9 @@ export interface DialogSelectProps<T> {
   title: string
   titleView?: JSX.Element
   placeholder?: string
+  initialFilter?: string
   footer?: JSX.Element
+  sidePanel?: JSX.Element
   emptyView?: JSX.Element
   options: DialogSelectOption<T>[]
   flat?: boolean
@@ -85,10 +87,11 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
   const scrollAcceleration = createMemo(() => getScrollAcceleration(tuiConfig))
+  const sidePanel = createMemo(() => props.sidePanel)
 
   const [store, setStore] = createStore({
     selected: 0,
-    filter: "",
+    filter: props.initialFilter ?? "",
     input: "keyboard" as "keyboard" | "mouse",
   })
   const [focusedAction, setFocusedAction] = createSignal<number>()
@@ -483,7 +486,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     )
   }
 
-  return (
+  const content = (
     <box gap={1} paddingBottom={1} flexGrow={1}>
       <box paddingLeft={4} paddingRight={4}>
         <box flexDirection="row" justifyContent="space-between">
@@ -499,6 +502,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
         <Show when={props.renderFilter !== false}>
           <box paddingTop={1}>
             <input
+              value={props.initialFilter ?? ""}
               onInput={(e) => {
                 if (props.locked) return
                 batch(() => {
@@ -655,6 +659,12 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
       </Show>
     </box>
   )
+  return <box flexDirection="row" flexGrow={1}>
+    <box width={sidePanel() ? "52%" : "100%"}>{content}</box>
+    <Show when={sidePanel()}>
+      <box width="48%" paddingLeft={2} paddingRight={2}>{sidePanel()}</box>
+    </Show>
+  </box>
 }
 
 function Option(props: {

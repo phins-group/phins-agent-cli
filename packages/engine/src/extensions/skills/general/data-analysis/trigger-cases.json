@@ -1,0 +1,11 @@
+{
+  "shouldLoad": [
+    "Phân tích doanh thu theo tháng từ file sales.csv và chỉ ra sản phẩm tăng trưởng nhanh nhất",
+    "Summarise the churn rate by plan in customers.xlsx and chart it",
+    "Which API endpoints have the highest p95 latency in these access logs?"
+  ],
+  "shouldStayOff": [
+    "Fix the CSV parser bug in src/import.ts",
+    "Rename the variable total to grandTotal"
+  ]
+}

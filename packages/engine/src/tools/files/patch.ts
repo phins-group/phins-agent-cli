@@ -9,6 +9,8 @@ import { Patch } from "../../workspace/files/patch"
 import { PermissionPolicy } from "../../security/permissions/service"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
+import * as JobFiles from "../../jobs/files"
+import { JobContext } from "../../jobs/context"
 
 export const name = "apply_patch"
 
@@ -53,7 +55,7 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withOriginPermission(
+        [name]: Tool.withJobPermission(Tool.withOriginPermission(
           Tool.withPermission(
             Tool.make({
               description:
@@ -77,6 +79,7 @@ export const layer = Layer.effectDiscard(
                     callID: context.toolCallID,
                   }
                   if (!input.patchText.trim()) return yield* new ToolFailure({ message: "patchText is required" })
+                  const jobTargets = yield* JobFiles.patch(input.patchText)
                   const hunks = yield* Effect.try({
                     try: () => Patch.parse(input.patchText),
                     catch: (cause) => new ToolFailure({ message: `apply_patch verification failed: ${String(cause)}` }),
@@ -91,7 +94,7 @@ export const layer = Layer.effectDiscard(
                   const externalDirectories = new Map<string, LocationMutation.ExternalDirectoryAuthorization>()
                   for (const { target } of targets) {
                     const external = target.externalDirectory
-                    if (external) externalDirectories.set(external.resource, external)
+                    if (external && !jobTargets) externalDirectories.set(external.resource, external)
                   }
                   for (const external of externalDirectories.values()) {
                     yield* permission.assert({
@@ -101,6 +104,11 @@ export const layer = Layer.effectDiscard(
                       source,
                     })
                   }
+                  const importScope = yield* JobContext.Import
+                  if (importScope) for (const { target } of targets) yield* permission.assert({
+                    action: "read", resources: [target.resource], save: ["*"], sessionID: context.sessionID,
+                    agent: context.agent, source, metadata: { jobTarget: target.canonical },
+                  })
                   yield* permission.assert({
                     action: "edit",
                     resources: [...new Set(targets.map(({ target }) => target.resource))],
@@ -108,11 +116,13 @@ export const layer = Layer.effectDiscard(
                     sessionID: context.sessionID,
                     agent: context.agent,
                     source,
+                    ...(jobTargets ? { metadata: { jobTargets: targets.map(({ target }) => target.canonical) } } : {}),
                   })
 
                   const prepared: Prepared[] = []
                   for (const { hunk, target } of targets) {
                     yield* Effect.gen(function* () {
+                      yield* JobFiles.check(hunk.path, true)
                       if (hunk.type === "add") {
                         prepared.push({ ...hunk, target })
                         return
@@ -123,11 +133,14 @@ export const layer = Layer.effectDiscard(
                         return
                       }
                       const source = yield* fs.readFile(target.canonical)
-                      const update = Patch.derive(
-                        hunk.path,
-                        hunk.chunks,
-                        new TextDecoder("utf-8", { ignoreBOM: true }).decode(source),
-                      )
+                      const update = yield* Effect.try({
+                        try: () => Patch.derive(
+                          hunk.path,
+                          hunk.chunks,
+                          new TextDecoder("utf-8", { ignoreBOM: true }).decode(source),
+                        ),
+                        catch: () => fail(hunk.path),
+                      })
                       prepared.push({
                         ...hunk,
                         target,
@@ -137,10 +150,14 @@ export const layer = Layer.effectDiscard(
                     }).pipe(Effect.mapError(() => fail(hunk.path)))
                   }
 
+                  // Admission covered the complete patch; record uncertainty before
+                  // the first mutation. A later failure cannot replay an applied prefix.
+                  yield* JobFiles.startMutation
                   yield* Effect.forEach(
                     prepared,
                     (change) =>
                       Effect.gen(function* () {
+                        yield* JobFiles.check(change.path, true)
                         if (change.type === "add") {
                           const result = yield* files.create({
                             target: change.target,
@@ -153,7 +170,11 @@ export const layer = Layer.effectDiscard(
                           return
                         }
                         if (change.type === "delete") {
-                          const result = yield* files.remove({ target: change.target })
+                          const importing = yield* JobContext.Import
+                          if (importing && (importing.before === null || importing.after !== null)) return yield* Effect.die("Invalid import delete")
+                          const result = yield* importing
+                            ? files.removeIfUnchanged({ target: change.target, expected: Buffer.from(importing.before!) })
+                            : files.remove({ target: change.target })
                           applied.push({ type: change.type, resource: result.resource, target: result.target })
                           return
                         }
@@ -172,7 +193,7 @@ export const layer = Layer.effectDiscard(
             }),
             "edit",
           ),
-        ),
+        )),
       })
       .pipe(Effect.orDie)
   }),

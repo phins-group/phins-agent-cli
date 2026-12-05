@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 3,
+  "id": "example.node-coding",
+  "name": "Edit code with read-only Node checks",
+  "description": "File tools can edit workspace code; Node tests can only read files. Compatible with qualified macOS, Linux and Windows job adapters.",
+  "revision": 1,
+  "permissions": {
+    "unmatched": "deny",
+    "rules": [
+      {
+        "id": "workspace-files",
+        "type": "filesystem",
+        "effect": "allow",
+        "root": "workspace",
+        "paths": ["**"],
+        "access": ["read", "write"]
+      },
+      {
+        "id": "scratch-files",
+        "type": "filesystem",
+        "effect": "allow",
+        "root": "scratch",
+        "paths": ["**"],
+        "access": ["read", "write"]
+      },
+      {
+        "id": "tests",
+        "type": "process",
+        "effect": "allow",
+        "command": {
+          "program": "node",
+          "args": ["--test", "--test-reporter=tap", "test/add.test.mjs"],
+          "cwd": "workspace"
+        }
+      }
+    ]
+  },
+  "execution": {
+    "sandbox": "required",
+    "processNetwork": "deny",
+    "environment": "minimal",
+    "processFilesystem": "read-only"
+  },
+  "defaults": {
+    "limits": {
+      "maxModelCalls": 100,
+      "maxEstimatedTokens": 1000000,
+      "maxActiveSeconds": 1800,
+      "maxElapsedSeconds": 86400,
+      "maxProcessSeconds": 300
+    },
+    "approval": {
+      "onRequired": "suspend-job",
+      "requestTimeoutSeconds": 86400
+    }
+  }
+}

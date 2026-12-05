@@ -1,0 +1,11 @@
+{
+  "shouldLoad": [
+    "Tự động hóa việc tổng hợp báo cáo bán hàng mỗi sáng",
+    "Set up a workflow that checks the inbox folder every hour and files new invoices",
+    "Can the agent run this data cleanup every week by itself?"
+  ],
+  "shouldStayOff": [
+    "Explain what this function does",
+    "Fix the failing login test"
+  ]
+}

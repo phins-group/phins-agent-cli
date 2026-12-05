@@ -13,6 +13,9 @@ import os from "node:os"
 import path from "node:path"
 import { TrustedFile } from "../src/verification/trusted-file"
 
+// POSIX only: the OCI verifier runs on macOS and Linux.
+const posixOnly = process.platform === "win32"
+
 const withDirectory = async <A>(use: (directory: string) => Promise<A>) => {
   const created = await mkdtemp(path.join(os.tmpdir(), "phins-trusted-file-"))
   const directory = await realpath(created)
@@ -34,7 +37,7 @@ const reason = async (run: () => Promise<unknown>) => {
   return (failure as TrustedFile.TrustedFileError).reason
 }
 
-describe("TrustedFile", () => {
+describe.skipIf(posixOnly)("TrustedFile", () => {
   test("reads and hashes one canonical regular-file descriptor", () =>
     withDirectory(async (directory) => {
       const target = path.join(directory, "policy.json")

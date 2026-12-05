@@ -73,6 +73,7 @@ export const PageInput = Schema.Struct({
   limit: PositiveInt.check(Schema.isLessThanOrEqualTo(MAX_READ_LINES)).pipe(Schema.optional),
 })
 export type PageInput = typeof PageInput.Type
+type ReadOptions = PageInput & { readonly maxBytes?: number }
 
 export class TextPage extends Schema.Class<TextPage>("ReadTool.TextPage")({
   type: Schema.Literal("text-page"),
@@ -94,7 +95,7 @@ export interface Interface {
   readonly read: (
     path: AbsolutePath,
     resource: string,
-    page?: PageInput,
+    page?: ReadOptions,
   ) => Effect.Effect<FileSystem.Content | TextPage, ReadError>
   readonly list: (path: AbsolutePath, page?: PageInput) => Effect.Effect<ListPage, FileAccess.Error>
 }
@@ -171,7 +172,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
   fs: FileAccess.Interface,
   input: string,
   resource: string,
-  page: PageInput = {},
+  page: ReadOptions = {},
 ) {
   const real = yield* fs.realPath(input)
   return yield* Effect.scoped(
@@ -210,7 +211,8 @@ export const read = Effect.fn("ReadTool.read")(function* (
       }
       if (startsWith(first, [0x25, 0x50, 0x44, 0x46]) || extensions.has(path.extname(resource).toLowerCase()))
         return yield* Effect.fail(new BinaryFileError({ resource }))
-      const paged = info.size > MAX_READ_BYTES || page.offset !== undefined || page.limit !== undefined
+      const maxBytes = Math.min(page.maxBytes ?? MAX_READ_BYTES, MAX_READ_BYTES)
+      const paged = info.size > maxBytes || page.offset !== undefined || page.limit !== undefined
       if (!paged) {
         if (binary(resource, first)) return yield* Effect.fail(new BinaryFileError({ resource }))
         const decoder = new TextDecoder("utf-8", { fatal: true })
@@ -243,13 +245,13 @@ export const read = Effect.fn("ReadTool.read")(function* (
           line++
           return true
         }
-        if (lines.length >= limit || bytes >= MAX_READ_BYTES) {
+        if (lines.length >= limit || bytes >= maxBytes) {
           next = line
           return false
         }
         const text = input.length > MAX_LINE_LENGTH ? input.slice(0, MAX_LINE_LENGTH) + MAX_LINE_SUFFIX : input
         const size = Buffer.byteLength(text, "utf-8") + (lines.length > 0 ? 1 : 0)
-        if (bytes + size > MAX_READ_BYTES) {
+        if (bytes + size > maxBytes) {
           next = line
           return false
         }
@@ -283,7 +285,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
       const consumeChunk = Effect.fnUntraced(function* (chunk: Uint8Array) {
         let start = 0
         while (start < chunk.length) {
-          if (lines.length >= limit || bytes >= MAX_READ_BYTES) {
+          if (lines.length >= limit || bytes >= maxBytes) {
             next = line
             return false
           }

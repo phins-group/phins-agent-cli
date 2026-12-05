@@ -2,13 +2,34 @@
 
 export * as SkillPlugin from "./skills"
 
+import matter from "gray-matter"
 import { define } from "./definition"
 import { Effect } from "effect"
 import { AbsolutePath } from "../shared/schema"
 import { SkillRegistry } from "../agents/skills/registry"
+import * as LocalPolicy from "../security/launcher-policy"
 import customizePHINsContent from "./skills/customize-phins.md" with { type: "text" }
+import automationDesign from "./skills/general/automation-design/SKILL.md" with { type: "text" }
+import businessFlowAnalysis from "./skills/general/business-flow-analysis/SKILL.md" with { type: "text" }
+import connectService from "./skills/general/connect-service/SKILL.md" with { type: "text" }
+import dataAnalysis from "./skills/general/data-analysis/SKILL.md" with { type: "text" }
+import reportWriting from "./skills/general/report-writing/SKILL.md" with { type: "text" }
+import skillAuthoring from "./skills/general/skill-authoring/SKILL.md" with { type: "text" }
 
 export const CustomizePHINsContent = customizePHINsContent
+
+/** Task knowledge for the general agent. Validated by `pnpm skills:check`. */
+const generalSkills = [
+  automationDesign, businessFlowAnalysis, connectService, dataAnalysis, reportWriting, skillAuthoring,
+].map((source) => {
+  const { data, content } = matter(source)
+  return SkillRegistry.Info.make({
+    name: data.name,
+    description: data.description,
+    location: AbsolutePath.make(`/builtin/${data.name}/SKILL.md`),
+    content,
+  })
+})
 
 export const Plugin = define({
   id: "skill",
@@ -26,6 +47,9 @@ export const Plugin = define({
           }),
         }),
       )
+      // Launcher-managed runs (Orbit, reviewed demos) keep their exact skill catalog.
+      if (LocalPolicy.enabled) return
+      for (const skill of generalSkills) draft.source(SkillRegistry.EmbeddedSource.make({ type: "embedded", skill }))
     })
   }),
 })

@@ -19,10 +19,9 @@ complete notice bundle for compiled binaries. The source archive excludes
 
 Five MP3s and inherited portions of 33 themes retain the upstream MIT notice.
 Their comparison reference and the PHINs logo declaration are in
-[PROVENANCE.md](PROVENANCE.md). The historical `vercel/ms` fixture retains its
-Copyright (c) 2016 Zeit, Inc. MIT notice in `examples/live/ms-pr111/license.md`.
+[PROVENANCE.md](PROVENANCE.md).
 
-Nebius services and NVIDIA models have separate terms. Source licensing does not
+Model provider services and their models have separate terms. Source licensing does not
 grant service access or replace model terms. Before distributing a compiled
 binary, review its actual bundled OpenTUI/native payload and applicable notices;
 this source candidate is not binary redistribution clearance.

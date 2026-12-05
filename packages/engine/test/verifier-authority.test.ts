@@ -10,6 +10,9 @@ import { AbsolutePath } from "../src/shared/schema"
 import { VerifierAuthority } from "../src/verification/authority"
 import { VerifierRegistry } from "../src/verification/registry"
 
+// POSIX only: the OCI verifier runs on macOS and Linux.
+const posixOnly = process.platform === "win32"
+
 const projectID = ProjectRegistry.ID.make("project_signed_authority_test")
 const projectRoot = path.resolve(
   path.parse(process.cwd()).root,
@@ -111,7 +114,7 @@ const expectFailure = (
   expect((failure as VerifierAuthority.AuthorityError).reason).toBe(reason)
 }
 
-describe("VerifierAuthority", () => {
+describe.skipIf(posixOnly)("VerifierAuthority", () => {
   test("canonicalizes a project-root alias into a v3 identity-bound selection", async () => {
     const temporary = await realpath(
       await mkdtemp(path.join(os.tmpdir(), "phins-authority-root-")),

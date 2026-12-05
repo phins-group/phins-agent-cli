@@ -19,9 +19,10 @@ import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 
 // Rendering data only; no claims about a live provider's current inventory.
-const ids = ["MiniMaxAI/MiniMax-M3", "nvidia/nemotron-3-super", "nvidia/nemotron-3-nano", "nvidia/nemotron-ultra",
-  "Qwen/Qwen-Next-80B", "Qwen/Qwen3-Coder", "Qwen/Qwen3-32B", "deepseek-ai/DeepSeek-V4", "deepseek-ai/DeepSeek-V3",
-  "moonshotai/Kimi-K2.6", "moonshotai/Kimi-K2", "openai/gpt-oss-120b", "openbmb/MiniCPM", "z-ai/GLM", "google/Gemma"]
+// MiniMax-M3, DeepSeek-V4.1-Flash and gpt-oss-120b are listed in the preset config; the rest are not.
+const ids = ["moonshotai/Kimi-K2.6", "MiniMaxAI/MiniMax-M3", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "openai/gpt-oss-120b",
+  "nvidia/nemotron-3-super", "nvidia/nemotron-3-nano", "nvidia/nemotron-ultra", "Qwen/Qwen-Next-80B", "Qwen/Qwen3-Coder",
+  "Qwen/Qwen3-32B", "deepseek-ai/DeepSeek-V3", "moonshotai/Kimi-K2", "openbmb/MiniCPM", "z-ai/GLM", "google/Gemma"]
 const options: ModelChoice[] = ids.map((id) => ({
   value: { providerID: "nebius", modelID: id }, title: id, providerName: "Nebius Token Factory",
   supportsTools: true,
@@ -112,7 +113,7 @@ for (const [width, height, mode, kitty] of [
       expect(frame).toContain("Search")
       expect(frame).toContain("Navigate")
       expect(frame).toContain("> ●")
-      expect(frame).toContain("Nemotron · Nebius")
+      expect(frame).toContain("Recommended")
       const cursor = app.renderer.getCursorState()
       const input = app.renderer.root.findDescendantById("model-search")!
       expect(cursor.visible).toBe(true)
@@ -122,13 +123,13 @@ for (const [width, height, mode, kitty] of [
       // Secondary models stay discoverable through their collapsed group.
       app.mockInput.pressKey("END")
       app.mockInput.pressEnter()
-      await app.frame("MiniMaxAI")
+      await app.frame("Kimi-K2.6")
       app.mockInput.pressKey("END")
       await app.frame("Gemma")
       app.mockInput.pressEnter()
       expect(app.selected).toEqual([options.at(-1)!.value])
       app.mockInput.pressKey("HOME")
-      await app.frame("Nemotron · Nebius")
+      await app.frame("Recommended")
     } finally { app.renderer.destroy() }
   })
 }
@@ -144,7 +145,7 @@ test("search filters counts, preserves provider IDs and accepts namespace slashe
     expect(frame).not.toContain("Kimi-K2")
     app.mockInput.pressArrow("down")
     app.mockInput.pressEnter()
-    expect(app.selected).toEqual([options[2]!.value])
+    expect(app.selected).toEqual([options[5]!.value])
     await app.mockInput.typeText("does-not-exist")
     frame = await app.frame("No models match")
     app.mockInput.pressEnter()
@@ -162,11 +163,11 @@ test("groups reopen by keyboard, favorites keep focus and metadata refresh prese
     await app.frame()
     app.mockInput.pressArrow("left")
     let frame = await app.frame()
-    expect(frame).not.toContain("nvidia/nemotron")
-    expect(frame).toContain("▸ NVIDIA")
+    expect(frame).not.toContain("MiniMaxAI/MiniMax-M3")
+    expect(frame).toContain("▸ Recommended")
     await capture(app, "models-collapsed")
     app.mockInput.pressArrow("right")
-    await app.frame("nvidia/nemotron-3-super")
+    await app.frame("MiniMaxAI/MiniMax-M3")
     app.mockInput.pressKey("f", { ctrl: true })
     await app.frame("★")
     expect(app.favorites).toEqual([options[1]!.value])
@@ -203,12 +204,12 @@ test("mouse group toggles retain search focus and resizing reveals the selected 
     await app.frame()
     const header = () => app.renderer.root.findDescendantById(`model-group-${modelGroup(options[1]!).id}`)!
     await app.mockMouse.click(header().x + 3, header().y)
-    expect(await app.frame()).not.toContain("nvidia/nemotron")
+    expect(await app.frame()).not.toContain("MiniMaxAI/MiniMax-M3")
     await app.mockMouse.click(header().x + 3, header().y)
-    await app.frame("nvidia/nemotron-3-super")
+    await app.frame("MiniMaxAI/MiniMax-M3")
     app.mockInput.pressKey("END")
     app.mockInput.pressEnter()
-    await app.frame("MiniMaxAI")
+    await app.frame("Kimi-K2.6")
     app.mockInput.pressKey("END")
     await app.frame("google/Gemma")
     app.resize(40, 24)
@@ -222,33 +223,33 @@ test("mouse group toggles retain search focus and resizing reveals the selected 
 })
 
 test("model grouping does not invent providers or merge the same maker across providers", () => {
-  expect(modelGroup(options[1]!).title).toBe("NVIDIA Nemotron · Nebius")
+  expect(modelGroup(options[1]!).title).toBe("Recommended · Nebius")
+  expect(modelGroup(options[0]!).title).toBe("Other models · Nebius")
   const custom = { ...options[1]!, value: { providerID: "private", modelID: "custom-model" }, providerName: "Private provider" }
   expect(modelGroup(custom).title).toBe("Private provider")
   expect(modelGroup({ ...options[1]!, value: { ...options[1]!.value, providerID: "other" } }).id)
     .not.toBe(modelGroup(options[1]!).id)
 })
 
-test("Nebius NVIDIA groups lead; other providers and favorites remain reachable without duplicates", async () => {
+test("recommended Nebius models lead; other providers and favorites remain reachable without duplicates", async () => {
   await using tmp = await tmpdir()
-  const external: ModelChoice = { title: "NVIDIA Nemotron (provider fixture)", providerName: "Other provider",
-    value: { providerID: "other", modelID: "nvidia/nemotron-fixture" }, supportsTools: true, favorite: true }
-  const otherNvidia: ModelChoice = { ...options[1]!, title: "NVIDIA alternate (fixture)",
-    value: { providerID: "nebius", modelID: "nvidia/alternate-fixture" } }
-  const app = await mount(tmp.path, { options: [external, { ...options[0]!, favorite: true }, ...options.slice(1), otherNvidia] })
+  // Same model ID as a recommended one, but on another provider: it must not join the recommended group.
+  const external: ModelChoice = { title: "MiniMax M3 (provider fixture)", providerName: "Other provider",
+    value: { providerID: "other", modelID: "MiniMaxAI/MiniMax-M3" }, supportsTools: true, favorite: true }
+  const app = await mount(tmp.path, { options: [external, { ...options[0]!, favorite: true }, ...options.slice(1)] })
   try {
     const frame = await app.frame()
-    const labels = ["NVIDIA Nemotron · Nebius", "Other NVIDIA · Nebius", "Other models · Nebius", "Other provider"]
+    const labels = ["Recommended · Nebius", "Other models · Nebius", "Other provider"]
     expect(labels.map((label) => frame.indexOf(label))).toEqual(labels.map((label) => frame.indexOf(label)).toSorted((a, b) => a - b))
     for (const label of labels) expect(frame).toContain(label)
     expect(frame).toContain("▸ Other models · Nebius")
     expect(frame).toContain("▸ Other provider")
-    expect(frame).not.toContain("MiniMaxAI/MiniMax-M3")
+    expect(frame).not.toContain("moonshotai/Kimi-K2.6")
     expect(frame).not.toContain("Favorites")
     expect(frame).not.toContain("Recent")
     await capture(app, "priority-groups")
     await app.mockInput.typeText("Other provider")
-    const filtered = await app.frame("NVIDIA Nemotron (provider fixture)")
+    const filtered = await app.frame("MiniMax M3 (provider fixture)")
     expect(filtered).toContain("★")
     expect(filtered).not.toContain("(recommended)")
     app.mockInput.pressEnter()
@@ -256,13 +257,13 @@ test("Nebius NVIDIA groups lead; other providers and favorites remain reachable 
   } finally { app.renderer.destroy() }
 })
 
-test("an existing non-NVIDIA model remains current and its group opens automatically", async () => {
+test("an existing non-recommended model remains current and its group opens automatically", async () => {
   await using tmp = await tmpdir()
   const app = await mount(tmp.path, { current: options[0]!.value })
   try {
-    const frame = await app.frame("MiniMaxAI")
+    const frame = await app.frame("Kimi-K2.6")
     expect(frame).toContain("▾ Other models · Nebius")
-    expect(frame).toContain("> ● MiniMaxAI/MiniMax-M3")
+    expect(frame).toContain("> ● moonshotai/Kimi-K2.6")
     app.mockInput.pressEnter()
     expect(app.selected).toEqual([options[0]!.value])
   } finally { app.renderer.destroy() }

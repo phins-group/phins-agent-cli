@@ -6,12 +6,14 @@ import os from "node:os"
 import { createHash, randomUUID } from "node:crypto"
 import { Effect, Redacted } from "effect"
 import { createPHINsClient } from "@phins/engine/transport/client/create"
+import { processIsStopped } from "../../src/agent/registry"
 import { ensureProviderConfig, providerSetup, readSelectedModel, saveSelectedModel } from "../../src/shared/provider-setup"
 
 const entry = path.resolve(import.meta.dir, "../../src/index.ts")
 const binary = process.env.PHINS_TEST_CLI_BINARY
 const command = (args: string[]) => binary ? [binary, ...args] : [process.execPath, entry, ...args]
-const nemotron = "nvidia/nemotron-3-super-120b-a12b"
+const minimax = "MiniMaxAI/MiniMax-M3"
+const deepseek = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 async function until(read: () => Promise<boolean> | boolean) {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
@@ -28,7 +30,7 @@ test("fresh profile gets a private key-free preset; existing config and preferen
     const file = path.join(home, "config.json")
     const original = await readFile(file, "utf8")
     expect(JSON.parse(original).providers.nebius.env).toEqual(["NEBIUS_API_KEY"])
-    expect((await stat(file)).mode & 0o777).toBe(0o600)
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600)
     await ensureProviderConfig(home)
     expect(await readFile(file, "utf8")).toBe(original)
     const external = path.join(home, "explicit")
@@ -42,22 +44,20 @@ test("fresh profile gets a private key-free preset; existing config and preferen
 })
 
 for (const scenario of [
-  { name: "prefers Super over the API order", providerID: "nebius",
-    ids: ["alpha", "nvidia/nemotron-3-nano-30b-a3b", nemotron], expected: nemotron },
-  { name: "uses an available Nemotron when Super is absent", providerID: "nebius",
-    ids: ["alpha", "other/nemotron", "nvidia/nemotron-embed", "nvidia/nemotron-3-nano-30b-a3b"],
-    expected: "nvidia/nemotron-3-nano-30b-a3b" },
+  { name: "prefers the preset default over the API order", providerID: "nebius",
+    ids: ["alpha", deepseek, minimax], expected: minimax },
+  { name: "uses another recommended model when the default is absent", providerID: "nebius",
+    ids: ["alpha", "other/MiniMax-M3", "MiniMaxAI/MiniMax-embed", deepseek], expected: deepseek },
   { name: "does not recommend a disabled model", providerID: "nebius",
-    ids: ["alpha", nemotron, "nvidia/nemotron-3-nano-30b-a3b"],
-    expected: "nvidia/nemotron-3-nano-30b-a3b", disabled: [nemotron] },
-  { name: "keeps choices when no Nemotron is available", providerID: "nebius",
+    ids: ["alpha", minimax, deepseek], expected: deepseek, disabled: [minimax] },
+  { name: "keeps choices when no recommended model is available", providerID: "nebius",
     ids: ["alpha", "beta"], expected: "alpha" },
   { name: "keeps other providers in their original order", providerID: "fixture",
-    ids: ["alpha", nemotron], expected: "alpha" },
-  { name: "prefers Nemotron in the saved list after refresh failure", providerID: "nebius",
-    ids: ["alpha", nemotron], expected: nemotron, refreshFailed: true },
+    ids: ["alpha", minimax], expected: "alpha" },
+  { name: "prefers the preset default in the saved list after refresh failure", providerID: "nebius",
+    ids: ["alpha", minimax], expected: minimax, refreshFailed: true },
   { name: "puts Nebius first when choosing a provider", providerID: "nebius",
-    ids: [nemotron], expected: nemotron, multipleProviders: true },
+    ids: [minimax], expected: minimax, multipleProviders: true },
 ]) {
   test(`setup model default ${scenario.name}`, async () => {
     const calls: string[] = []
@@ -98,7 +98,7 @@ for (const scenario of [
       },
     }))
     expect(selected).toEqual({ providerID: scenario.providerID, modelID: scenario.expected })
-    const recommended = scenario.expected.startsWith("nvidia/")
+    const recommended = scenario.expected !== "alpha"
     expect(titles[0]).toBe(scenario.expected + (recommended ? " (recommended)" : ""))
     expect(titles.filter((title) => title.endsWith(" (recommended)"))).toHaveLength(recommended ? 1 : 0)
     expect(titles.map((title) => title.replace(" (recommended)", ""))).toEqual([
@@ -117,9 +117,10 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
     const tui = mode.startsWith("tui")
     const nebius = mode.includes("nebius")
     const providerID = nebius ? "nebius" : "fixture"
-    const expectedModel = mode === "tui-nebius-override" ? "alpha" : nebius ? nemotron : "beta"
+    const expectedModel = mode === "tui-nebius-override" ? "alpha" : nebius ? minimax : "beta"
     const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "phins-provider-setup-")))
     const project = path.join(home, "project")
+    const registration = path.join(home, ".phins/state/agents", `${createHash("sha256").update(project).digest("hex")}.json`)
     const key = `synthetic-setup-secret-${randomUUID()}`
     let requests = 0
     let modelRequests = 0
@@ -133,7 +134,7 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
           if (mode === "invalid") return Response.json({ detail: `Invalid key: ${key}` }, { status: 401 })
           return Response.json({ object: "list", data: [
             { id: "alpha" }, { id: "beta" },
-            ...(nebius ? [{ id: nemotron }] : []),
+            ...(nebius ? [{ id: minimax }] : []),
             ...(mode === "tui" && modelRequests > 1 ? [{ id: "gamma" }] : []),
           ] })
         }
@@ -174,9 +175,9 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
           name: "Local Fixture", env: ["UNSET_SETUP_FIXTURE_KEY"],
           api: { type: "aisdk", package: "@ai-sdk/openai-compatible", url: `${provider.url}v1` },
           models: Object.fromEntries((mode === "invalid" ? ["alpha", "beta"]
-            : nebius ? ["alpha", nemotron] : ["alpha"]).map((id) => [id, {
-            name: id === nemotron ? "NVIDIA Nemotron 3 Super" : id === "alpha" ? "Alpha" : "Beta",
-            capabilities: { tools: id === nemotron, input: ["text"], output: ["text"] },
+            : nebius ? ["alpha", minimax] : ["alpha"]).map((id) => [id, {
+            name: id === minimax ? "MiniMax M3" : id === "alpha" ? "Alpha" : "Beta",
+            capabilities: { tools: id === minimax, input: ["text"], output: ["text"] },
             limit: { context: 100000, output: 128 },
           }])),
         } },
@@ -186,7 +187,6 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
       })
       children.push(host)
       const logs = Promise.all([new Response(host.stdout).text(), new Response(host.stderr).text()])
-      const registration = path.join(home, ".phins/state/agents", `${createHash("sha256").update(project).digest("hex")}.json`)
       await until(async () => readFile(registration, "utf8")
         .then((text) => JSON.parse(text).pid === host.pid).catch(() => false))
       const terminal = Bun.spawn(command(tui ? [project] : ["setup", "--project", project]), {
@@ -326,9 +326,23 @@ for (const mode of ["cli", "tui", "cli-nebius-default", "cli-cancel-model", "tui
         await child.exited
         child.terminal?.close()
       }
+      // `ask` can start a detached replacement host. It is not a direct child
+      // above; drain it before deleting the database and lock directories.
+      const replacement = await readFile(registration, "utf8").then((text) =>
+        JSON.parse(text) as { pid: number; directory: string }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error
+        })
+      if (replacement) {
+        expect(replacement.directory).toBe(project)
+        expect(Number.isSafeInteger(replacement.pid) && replacement.pid > 0).toBe(true)
+        if (!processIsStopped(replacement.pid)) {
+          try { process.kill(replacement.pid, "SIGTERM") }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error }
+          await until(() => processIsStopped(replacement.pid))
+        }
+        expect(processIsStopped(replacement.pid)).toBe(true)
+      }
       provider.stop(true)
-      // Local hosts observe client exit and drain before fixture cleanup.
-      await Bun.sleep(300)
       await rm(home, { recursive: true, force: true })
     }
   }, 60_000)

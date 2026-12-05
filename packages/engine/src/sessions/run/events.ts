@@ -326,13 +326,14 @@ export const createLLMEventPublisher = (
     readonly snapshot?: string
     readonly files?: ReadonlyArray<string>
     readonly unresolvedToolMessage: string
+    readonly preservePending?: boolean
   }) {
     if (assistantFailed || assistantEnded) return
     yield* flush()
     const unresolvedToolMessage = boundedTerminalMessage(settlement.unresolvedToolMessage)
     const startsAssistant = assistantMessageID === undefined
     const terminalAssistantMessageID = assistantMessageID ?? SessionMessage.ID.create()
-    const unsettled = Array.from(tools).filter(([, tool]) => !tool.settled)
+    const unsettled = settlement.preservePending ? [] : Array.from(tools).filter(([, tool]) => !tool.settled)
     const batch = new Array<EventBus.PublishBatchItem>()
     if (startsAssistant)
       batch.push({
@@ -561,6 +562,8 @@ export const createLLMEventPublisher = (
     failUnsettledTools,
     failTurnAtomically,
     endTurnAtomically,
+    suspendTurn: () => endTurnAtomically({ finish: "tool-calls", tokens: stepSettlement?.tokens ?? tokens(undefined),
+      unresolvedToolMessage: "Waiting for job approval", preservePending: true }),
     hasActiveAssistant: () => assistantActive,
     hasAssistantStarted: () => assistantMessageID !== undefined,
     hasProviderError: () => providerFailed,

@@ -23,11 +23,13 @@ import { ConfigMCP } from "../../settings/mcp"
 import { Location } from "../../workspace/location"
 import { InstallationVersion } from "../../runtime/version"
 import { PermissionPolicy } from "../../security/permissions/service"
+import { interactiveProfile } from "../../security/profiles/interactive"
 import { Tool } from "../../tools/definition"
 import { Tools } from "../../tools/registration"
 import { McpTool } from "./tool"
 import { McpToolNames } from "./tool-names"
 import { McpSchema } from "./schema"
+import { createRemoteTransport } from "./remote"
 
 const DEFAULT_TIMEOUT = 30_000
 const MAX_LIST_PAGES = 1_000
@@ -35,6 +37,20 @@ const MAX_LIST_PAGES = 1_000
 export type Status = {
   status: "connected" | "disabled" | "unsupported" | "failed" | "disconnected"
   error?: string
+  /** Registered tool names, as a job or routine grant names them. */
+  tools?: string[]
+}
+
+/** Replace `{env:NAME}` references from the host environment; secrets stay out of config files. */
+export function resolveReferences(values: Readonly<Record<string, string>> | undefined, env: NodeJS.ProcessEnv = process.env) {
+  const missing = new Set<string>()
+  const resolved = values && Object.fromEntries(Object.entries(values).map(([key, value]) =>
+    [key, value.replace(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
+      const found = env[name]
+      if (found === undefined) missing.add(name)
+      return found ?? ""
+    })]))
+  return { resolved, missing: [...missing] }
 }
 export interface Interface {
   readonly status: () => Effect.Effect<Readonly<Record<string, Status>>>
@@ -56,12 +72,16 @@ type Connection = {
   timeout: number
   live: boolean
   definitions: McpDefinition[]
+  allowed?: ReadonlySet<string>
 }
 
 const list = (connection: Connection) =>
   Effect.tryPromise({
     try: async (signal) => {
       if (!connection.client.getServerCapabilities()?.tools) return []
+      const catalogSignal = connection.allowed
+        ? AbortSignal.any([signal, AbortSignal.timeout(connection.timeout)])
+        : signal
       const tools: McpDefinition[] = []
       const names = new Set<string>()
       const cursors = new Set<string>()
@@ -69,14 +89,17 @@ const list = (connection: Connection) =>
       for (let page = 0; page < MAX_LIST_PAGES; page++) {
         const result = await connection.client.listTools(
           cursor === undefined ? undefined : { cursor },
-          { signal, timeout: connection.timeout },
+          { signal: catalogSignal, timeout: connection.timeout },
         )
         for (const tool of result.tools) {
+          if (connection.allowed && !connection.allowed.has(tool.name)) continue
           if (names.has(tool.name)) throw new Error("Duplicate MCP tool")
           names.add(tool.name)
           tools.push(tool)
         }
         if (result.nextCursor === undefined) return tools
+        if (connection.allowed && result.nextCursor.length > 4_096)
+          throw new Error("Oversized remote MCP cursor")
         if (cursors.has(result.nextCursor))
           throw new Error("Repeated MCP cursor")
         cursors.add(result.nextCursor)
@@ -87,7 +110,7 @@ const list = (connection: Connection) =>
     catch: () => new Failure({ message: "Unable to load MCP tool catalog" }),
   })
 
-/** Location-owned stdio clients contribute only canonical tools. */
+/** Location-owned MCP clients contribute only canonical tools. */
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -96,12 +119,17 @@ export const layer = Layer.effect(
     const tools = yield* Tools.Service
     const permission = yield* PermissionPolicy.Service
     const configured = new Map<string, typeof ConfigMCP.Server.Type>()
+    const trustedRemote = new Set<string>()
     let timeout = DEFAULT_TIMEOUT
     for (const entry of yield* config.entries()) {
       if (entry.type !== "document" || !entry.info.mcp) continue
       timeout = entry.info.mcp.timeout ?? timeout
-      for (const [name, value] of Object.entries(entry.info.mcp.servers ?? {}))
+      for (const [name, value] of Object.entries(entry.info.mcp.servers ?? {})) {
         configured.set(name, value)
+        if (value.type === "remote" && entry.source === "explicit" && entry.info.mcp.remote_enabled)
+          trustedRemote.add(name)
+        else trustedRemote.delete(name)
+      }
     }
     if (LocalPolicy.enabled) configured.clear()
     if (configured.size === 0)
@@ -137,24 +165,41 @@ export const layer = Layer.effect(
     const connect = Effect.fnUntraced(function* (name: string) {
       const value = configured.get(name)
       if (!value) return yield* new Failure({ message: "MCP server is not configured" })
-      if (connections.get(name)?.live) return
-      if (value.type !== "local") {
+      const previous = connections.get(name)
+      if (previous?.live) return
+      if (previous) yield* Scope.close(previous.scope, Exit.void)
+      const remote = value.type === "remote" ? value : undefined
+      if (remote && (!trustedRemote.has(name) || interactiveProfile)) {
         statuses.set(name, {
           status: "unsupported",
           error: "Remote MCP is not enabled in this local service",
         })
         return
       }
-      const [command, ...args] = value.command
-      if (!command) {
+      if (remote && remote.oauth !== undefined && remote.oauth !== false) {
+        statuses.set(name, { status: "unsupported", error: "Remote MCP OAuth is unavailable" })
+        return
+      }
+      const allowed = remote ? new Set(remote.allowed_tools) : undefined
+      if (remote && !allowed?.size) {
+        statuses.set(name, { status: "failed", error: "Remote MCP requires explicitly allowed tool names" })
+        return
+      }
+      if (value.type === "local" && !value.command[0]) {
         statuses.set(name, { status: "failed", error: "MCP command is empty" })
         return
       }
+      const references = resolveReferences(value.type === "local" ? value.environment : value.headers)
+      if (references.missing.length) {
+        statuses.set(name, { status: "failed", error: `Missing environment variable: ${references.missing.join(", ")}` })
+        return
+      }
+      const connectionTimeout = value.timeout ?? timeout
       const scope = yield* Scope.make()
       const client = new Client(
         { name: "phins", version: InstallationVersion },
         {
-          capabilities: { roots: {} },
+          capabilities: remote ? {} : { roots: {} },
           jsonSchemaValidator: McpSchema.validator,
         },
       )
@@ -162,12 +207,12 @@ export const layer = Layer.effect(
         name,
         client,
         scope,
-        timeout: value.timeout ?? timeout,
+        timeout: connectionTimeout,
         live: true,
         definitions: [],
+        allowed,
       }
-      connections.set(name, connection)
-      client.setRequestHandler(ListRootsRequestSchema, async () => ({
+      if (!remote) client.setRequestHandler(ListRootsRequestSchema, async () => ({
         roots: [{ uri: pathToFileURL(location.directory).href }],
       }))
       client.setNotificationHandler(
@@ -176,28 +221,43 @@ export const layer = Layer.effect(
           Queue.offerUnsafe(notifications, undefined)
         },
       )
-      client.onclose = () => {
+      const disconnected = () => {
         if (!connection.live) return
         connection.live = false
         Queue.offerUnsafe(notifications, undefined)
       }
-      const transport = new StdioClientTransport({
-        command,
-        args,
-        cwd: path.resolve(location.directory, value.cwd ?? "."),
-        env: value.environment,
-        stderr: "pipe",
-      })
-      // Drain child stderr without forwarding secrets or untrusted log messages.
-      transport.stderr?.on("data", () => {})
+      client.onclose = disconnected
+      let transport: StdioClientTransport | ReturnType<typeof createRemoteTransport>
+      if (value.type === "local") {
+        const [command, ...args] = value.command
+        transport = new StdioClientTransport({
+          command: command!, args, cwd: path.resolve(location.directory, value.cwd ?? "."),
+          env: references.resolved, stderr: "pipe",
+        })
+        // Drain child stderr without forwarding secrets or untrusted log messages.
+        transport.stderr?.on("data", () => {})
+      } else {
+        try {
+          transport = createRemoteTransport({
+            url: value.url, headers: references.resolved, timeout: connectionTimeout, expired: disconnected,
+          })
+        } catch {
+          statuses.set(name, { status: "failed", error: "Invalid remote MCP endpoint or headers" })
+          return
+        }
+      }
+      connections.set(name, connection)
       yield* Effect.acquireRelease(Effect.succeed(client), (client) =>
-        Effect.tryPromise(() => client.close()).pipe(Effect.ignore),
+        Effect.tryPromise(async () => {
+          try { if (!(transport instanceof StdioClientTransport)) await transport.terminateSession() }
+          finally { await client.close() }
+        }).pipe(Effect.ignore),
       ).pipe(Scope.provide(scope))
       yield* Effect.tryPromise({
         try: (signal) =>
           client.connect(transport, { signal, timeout: connection.timeout }),
         catch: () =>
-          new Failure({ message: "Unable to connect local MCP server" }),
+          new Failure({ message: remote ? "Unable to connect remote MCP server" : "Unable to connect local MCP server" }),
       }).pipe(
         Effect.andThen(list(connection)),
         Effect.tap((definitions) =>
@@ -267,6 +327,7 @@ export const layer = Layer.effect(
                   permission,
                   timeout: connection.timeout,
                   active: () => active && connection.live,
+                  ...(connection.allowed ? { localProcess: false } : {}),
                 }),
               catch: () =>
                 new Failure({ message: "Unsupported MCP tool definition" }),
@@ -286,6 +347,12 @@ export const layer = Layer.effect(
       for (let index = 0; index < entries.length; index++)
         if (!entries[index]!.connection.live) delete canonical[names[index]!]
       yield* tools.register(canonical).pipe(Scope.provide(scope), Effect.orDie)
+      for (const connection of connections.values()) {
+        const current = statuses.get(connection.name)
+        if (current?.status !== "connected") continue
+        statuses.set(connection.name, { status: "connected", tools: entries.flatMap((entry, index) =>
+          entry.connection === connection && canonical[names[index]!] ? [names[index]!] : []) })
+      }
     })
     const refresh = Effect.gen(function* () {
       yield* removeTools
@@ -293,6 +360,7 @@ export const layer = Layer.effect(
         if (!connection.live) {
           if (statuses.get(connection.name)?.status === "connected")
             statuses.set(connection.name, { status: "disconnected" })
+          yield* Scope.close(connection.scope, Exit.void)
           continue
         }
         yield* list(connection).pipe(

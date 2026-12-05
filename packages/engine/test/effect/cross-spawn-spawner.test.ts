@@ -6,6 +6,7 @@ import { Effect, Exit, Stream } from "effect"
 import type * as PlatformError from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "../../src/execution/process/spawner"
+import { Inherited } from "../../src/execution/process/descriptors"
 import { testEffect } from "../lib/effect"
 
 const live = CrossSpawnSpawner.defaultLayer
@@ -59,6 +60,21 @@ async function gone(pid: number, timeout = 5_000) {
 }
 
 describe("cross-spawn spawner", () => {
+  fx.effect("passes only invocation-scoped file descriptors without exposing them to another spawn", Effect.gen(function* () {
+    const directory = yield* Effect.acquireRelease(Effect.promise(() => tmpdir()), (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()))
+    const file = path.join(directory.path, "pinned.txt")
+    yield* Effect.promise(() => fs.writeFile(file, "descriptor-fixture"))
+    const handle = yield* Effect.acquireRelease(Effect.promise(() => fs.open(file, "r")), (fd) => Effect.promise(() => fd.close()))
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const code = "const fs=require('fs'); const b=Buffer.alloc(18);fs.readSync(3,b,0,18,0);process.stdout.write(b.toString())"
+    const output = yield* spawner.string(js(code)).pipe(Effect.provideService(Inherited, [handle.fd]))
+    expect(output).toBe("descriptor-fixture")
+    const isolated = yield* spawner.string(js("const fs=require('fs');try{const b=Buffer.alloc(18);fs.readSync(3,b,0,18,0);console.log(b.toString())}catch{console.log('unavailable')}"))
+    expect(isolated).not.toContain("descriptor-fixture")
+    const conflict = yield* Effect.exit(spawner.string(js(code, { additionalFds: { fd3: { type: "output" } } }))
+      .pipe(Effect.provideService(Inherited, [handle.fd])))
+    expect(Exit.isFailure(conflict)).toBe(true)
+  }))
   describe("basic spawning", () => {
     fx.effect(
       "captures stdout",

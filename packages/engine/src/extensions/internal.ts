@@ -31,9 +31,11 @@ import { ModelMetadata } from "../inference/catalog/metadata"
 import { ExtensionService } from "./service"
 import { Reference } from "../agents/references/registry"
 import { SkillRegistry } from "../agents/skills/registry"
+import { AbsolutePath } from "../shared/schema"
 import { FetchHttpClient, HttpClient } from "effect/unstable/http"
 import { AgentPlugin } from "./agents"
 import { ModelsDevPlugin } from "./models-dev"
+import { interactiveProfile } from "../security/profiles/interactive"
 
 import { SkillPlugin } from "./skills"
 
@@ -99,6 +101,20 @@ export const locationLayer = Layer.effectDiscard(
 
     // Thứ tự boot plugin là một phần của hợp đồng ưu tiên; không chạy song song.
     yield* Effect.gen(function* () {
+      if (interactiveProfile) {
+        yield* add(ConfigAgentPlugin.Plugin)
+        yield* add(ConfigProviderPlugin.Plugin)
+        const configuredSkills = interactiveProfile.input?.skills ?? []
+        yield* skill.transform((draft) => {
+          for (const definition of configuredSkills) {
+            draft.source(SkillRegistry.EmbeddedSource.make({
+              type: "embedded",
+              skill: SkillRegistry.Info.make({ ...definition, location: AbsolutePath.make(`/builtin/${definition.name}/SKILL.md`) }),
+            }))
+          }
+        })
+        return
+      }
       yield* add(ConfigReferencePlugin.Plugin)
       yield* add(AgentPlugin.Plugin)
       yield* add(SkillPlugin.Plugin)

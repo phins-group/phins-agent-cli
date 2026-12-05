@@ -10,6 +10,15 @@ const pkg = await Bun.file(path.join(root, "package.json")).json()
 if (pkg.private !== true || process.env.PHINS_RELEASE)
   throw new Error("Local builds require private package metadata and no PHINS_RELEASE")
 
+const git = (args: string[]) => Bun.spawnSync(["git", ...args], { cwd: root, stderr: "ignore" })
+const head = git(["rev-parse", "--verify", "HEAD"])
+const tree = git(["status", "--porcelain", "--untracked-files=normal"])
+const revision = head.stdout.toString().trim()
+const provenance = {
+  sourceCommit: head.exitCode === 0 && /^[a-f0-9]{40}$/.test(revision) ? revision : null,
+  dirty: head.exitCode !== 0 || tree.exitCode !== 0 || tree.stdout.toString().trim() !== "",
+}
+
 const targets = {
   "darwin-arm64": "bun-darwin-arm64",
   "darwin-x64": "bun-darwin-x64",
@@ -32,7 +41,7 @@ const { createSolidTransformPlugin } = await import(
   await Bun.resolve("@opentui/solid/bun-plugin", cli),
 )
 const worker = path.join(cli, "node_modules/@opentui/core/parser.worker.js")
-const outdir = path.join(root, "dist")
+const outdir = process.env.PHINS_BUILD_OUTPUT_DIR ? path.resolve(process.env.PHINS_BUILD_OUTPUT_DIR) : path.join(root, "dist")
 const catalog = await Bun.file(path.join(root, "configs/models.json")).text()
 
 for (const name of requested as Target[]) {
@@ -60,6 +69,7 @@ for (const name of requested as Target[]) {
       autoloadDotenv: false, autoloadTsconfig: false, autoloadPackageJson: false },
     define: {
       PHINS_VERSION: JSON.stringify(`${pkg.version}-local`),
+      PHINS_BUILD_PROVENANCE: JSON.stringify({ version: `${pkg.version}-local`, ...provenance }),
       PHINS_CLI_NAME: JSON.stringify("phins"),
       PHINS_CHANNEL: JSON.stringify("local"),
       PHINS_MODELS_DEV: catalog,
@@ -77,12 +87,12 @@ for (const name of requested as Target[]) {
     throw new Error(`Native build failed: ${name}`)
   }
   const inputs = Object.keys(result.metafile!.inputs)
-  const assets = inputs.filter(input => /\.(dylib|so|dll|node|wasm)$/.test(input))
+  const assets = inputs.filter(input => /\.(dylib|so|dll|node|wasm)$/.test(input) || input.includes("/vendor/seccomp/"))
   // A successful JS bundle can still omit a dynamic native import. Fail here,
   // before presenting that artifact as standalone.
   for (const required of [watcherPackage, `@opentui/core-${platform}-${architecture}`,
     `@ff-labs/fff-bin-${platform}-${architecture}`, "bun-pty", "photon_rs_bg.wasm",
-    "tree-sitter.wasm", "tree-sitter-markdown.wasm"])
+    "tree-sitter.wasm", "tree-sitter-markdown.wasm", ...(linux ? [`vendor/seccomp/${architecture}/apply-seccomp`] : [])])
     if (!assets.some(asset => asset.includes(required)))
       throw new Error(`${name}: native/WASM asset missing from build: ${required}`)
   // Ad-hoc signing is local integrity, not Apple notarization.
@@ -98,9 +108,10 @@ for (const name of requested as Target[]) {
   await writeFile(path.join(directory, "build-inputs.json"),
     JSON.stringify(result.metafile, null, 2) + "\n", { mode: 0o600 })
   await writeFile(path.join(directory, "build.json"), JSON.stringify({
-    version: `${pkg.version}-local`, target: name, bun: Bun.version,
+    version: `${pkg.version}-local`, ...provenance, target: name, bun: Bun.version,
     binary: path.basename(binary), bytes: bytes.byteLength, sha256,
-    nativeAssets: assets, status: "local-build; runtime qualification is separate",
+    nativeAssets: assets, localProjectEditing: true, folderShell: platform === "darwin", codingToolProfile: true,
+    status: "local-build; runtime qualification is separate",
   }, null, 2) + "\n", { mode: 0o600 })
   await writeFile(path.join(directory, "SHA256SUMS"),
     `${sha256}  ${path.basename(binary)}\n`, { mode: 0o600 })

@@ -9,6 +9,10 @@ import type { AssistantMessage, ToolPart } from "@phins/engine/transport/client/
 import type { TuiPluginApi } from "../../src/tui/extensions/contracts"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
 import { createEventSource, createFetch, directory, json } from "./fixture/tui-sdk"
+import path from "node:path"
+
+// Tool titles show workspace-relative paths with the platform separator.
+const retry = path.join("src", "retry.ts")
 
 // Local rendering fixture only. These messages are never used by the product
 // or offered as model-inference / benchmark evidence.
@@ -48,7 +52,7 @@ test("agent layout keeps the conversation, draft and controls visible on resize"
       { id: "prt_02", sessionID, messageID: "msg_02", type: "text",
         text: "### Task\nInspect the retry logic, make a focused fix, then verify the result." },
       tool("prt_03", "todowrite", { todos }, { todos }),
-      tool("prt_04", "read", { path: `${directory}/src/retry.ts` }, { preview: "retry implementation" }),
+      tool("prt_04", "read", { path: path.join(directory, "src", "retry.ts") }, { preview: "retry implementation" }),
       tool("prt_05", "bash", { command: "bun test test/retry.test.ts" }, { output: "1 pass\n0 fail\n1 test in 1 file (UI fixture output)" }),
     ] },
   ]
@@ -153,7 +157,7 @@ test("agent layout keeps the conversation, draft and controls visible on resize"
     expect(frame).toContain("$ Cost: ~0.0123")
     expect(frame).toContain("Plan")
     expect(frame).toContain("Actions")
-    expect(frame).toContain("Read src/retry.ts")
+    expect(frame).toContain(`Read ${retry}`)
     expect(frame).toContain("Output")
     expectDistinctLabels()
     await capture("conversation-160x48")
@@ -239,9 +243,9 @@ test("agent layout keeps the conversation, draft and controls visible on resize"
       for (const name of ["read", "edit", "write"]) {
         emit({ id: `evt_${field}_${name}`, type: "message.part.updated", properties: {
           sessionID, time,
-          part: tool("prt_04", name, { [field]: `${directory}/src/retry.ts` }, {}),
+          part: tool("prt_04", name, { [field]: path.join(directory, "src", "retry.ts") }, {}),
         } })
-        frame = await renderUntil(`${name[0]!.toUpperCase()}${name.slice(1)} src/retry.ts`)
+        frame = await renderUntil(`${name[0]!.toUpperCase()}${name.slice(1)} ${retry}`)
         expect(frame).not.toContain("Preparing")
         expect(frame).not.toContain("Reading file...")
         expect(frame).not.toContain("[path=")
@@ -249,9 +253,9 @@ test("agent layout keeps the conversation, draft and controls visible on resize"
     }
     emit({ id: "evt_restore_read", type: "message.part.updated", properties: {
       sessionID, time,
-      part: tool("prt_04", "read", { path: `${directory}/src/retry.ts` }, {}),
+      part: tool("prt_04", "read", { path: path.join(directory, "src", "retry.ts") }, {}),
     } })
-    await renderUntil("Read src/retry.ts")
+    await renderUntil(`Read ${retry}`)
     emit({ id: "evt_busy", type: "session.status", properties: { sessionID, status: { type: "busy" } } })
     await renderUntil("×2 stop")
     await capture("running-160x48")
@@ -304,22 +308,22 @@ test("agent layout keeps the conversation, draft and controls visible on resize"
     emit({ id: "evt_work_done", type: "message.updated", properties: { sessionID, info: { ...assistant, finish: "stop" } } })
     for (const [id, name] of [["prt_04a", "helpers.ts"], ["prt_04b", "config.ts"]]) {
       emit({ id: `evt_${id}`, type: "message.part.updated", properties: { sessionID, time,
-        part: tool(id!, "read", { path: `${directory}/src/${name}` }, {}) } })
+        part: tool(id!, "read", { path: path.join(directory, "src", name!) }, {}) } })
     }
     frame = await renderUntil("Explore · 3 completed actions")
-    expect(frame).not.toContain("Read src/helpers.ts")
+    expect(frame).not.toContain(`Read ${path.join("src", "helpers.ts")}`)
     setup.mockInput.pressKey("o", { ctrl: true })
-    await renderUntil("Read src/helpers.ts")
+    await renderUntil(`Read ${path.join("src", "helpers.ts")}`)
     expect(setup.renderer.currentFocusedEditor).toBeTruthy()
     setup.mockInput.pressKey("o", { ctrl: true })
     for (let n = 0; n < 3; n++) await setup.renderOnce()
-    expect(setup.captureCharFrame()).not.toContain("Read src/helpers.ts")
+    expect(setup.captureCharFrame()).not.toContain(`Read ${path.join("src", "helpers.ts")}`)
     // A later reply for the same request belongs to the existing work turn.
     const followup = { ...assistant, id: "msg_03", finish: "stop" }
     emit({ id: "evt_followup", type: "message.updated", properties: { sessionID, info: followup } })
     emit({ id: "evt_followup_text", type: "message.part.updated", properties: { sessionID, time,
       part: { id: "prt_result", type: "text", sessionID, messageID: followup.id, text: "LOCAL_WORK_RESULT" } } })
-    for (const part of [tool("prt_06", "edit", { path: `${directory}/src/retry.ts` }, {}),
+    for (const part of [tool("prt_06", "edit", { path: path.join(directory, "src", "retry.ts") }, {}),
       tool("prt_07", "bash", { command: "bun test test/retry.test.ts" }, { exitCode: 0, output: "UI fixture command outcome" })]) {
       emit({ id: `evt_${part.id}`, type: "message.part.updated", properties: { sessionID, time, part } })
     }
@@ -331,7 +335,7 @@ test("agent layout keeps the conversation, draft and controls visible on resize"
     expect(frame.split("\n").filter((line) => /\bResult\s*│?$/.test(line))).toHaveLength(1)
     await capture("work-turn-160x48")
     const failure: ToolPart = { ...tool("prt_08", "read", {}, {}), state: { status: "error",
-      input: { path: `${directory}/src/blocked.ts` }, error: "Fixture read was denied", time: { start: time, end: time + 1 } } }
+      input: { path: path.join(directory, "src", "blocked.ts") }, error: "Fixture read was denied", time: { start: time, end: time + 1 } } }
     emit({ id: "evt_read_failure", type: "message.part.updated", properties: { sessionID, time, part: failure } })
     await renderUntil("Fixture read was denied")
     // Stress the actual feed with history and streamed text, then exercise keyboard follow/unfollow.

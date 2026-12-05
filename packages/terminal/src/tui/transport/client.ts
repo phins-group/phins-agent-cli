@@ -491,10 +491,17 @@ export async function createTuiTransport(
   try { await presentation() } catch (error) { controller.abort(); throw error }
   return {
     fetch: Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-      try { return await adapter(input instanceof Request ? input : new Request(input, init)) }
+      let promptSubmission = false
+      try {
+        const request = input instanceof Request ? input : new Request(input, init)
+        promptSubmission = request.method === "POST" && /^\/session\/[^/]+\/prompt_async$/.test(new URL(request.url).pathname)
+        return await adapter(request)
+      }
       catch (error) {
         if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error
-        failed(error)
+        // The composer presents prompt failures and retains the draft. A second queued
+        // transport toast could replace that contextual error before its first frame.
+        if (!promptSubmission) failed(error)
         return json({ message: error instanceof Error ? error.message : "Agent local request failed" }, 502)
       }
     }, { preconnect: fetch.preconnect }) as typeof fetch,

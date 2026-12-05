@@ -35,6 +35,10 @@ import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
+// POSIX only: these fixtures use POSIX shell commands.
+const posixOnly = globalThis.process.platform === "win32"
+
+
 const sessionID = SessionSchema.ID.make("ses_operations")
 const model = Model.make({ id: "fixture-model", provider: "fixture", route: OpenAIChat.route })
 const summary: LLMEvent[] = [{ type: "text-delta", id: "summary", text: "## Goal\n- Fixture summary" }]
@@ -226,7 +230,7 @@ const prompt = (text = "Recorded fixture history") =>
     yield* SessionInput.promoteSteers(db, events, sessionID, Number.MAX_SAFE_INTEGER)
   })
 
-describe("SessionOperations", () => {
+describe.skipIf(posixOnly)("SessionOperations", () => {
   it.live("runs the canonical Bash leaf and records its settled output before returning", () =>
     Effect.gen(function* () {
       yield* setup

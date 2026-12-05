@@ -2,6 +2,8 @@ export * as SessionRunnerModel from "./model"
 
 import { type Model } from "../../inference/api"
 
+import * as OpenAIResponses from "../../inference/protocols/openai-responses"
+import * as AnthropicMessages from "../../inference/protocols/anthropic-messages"
 import * as OpenAICompatibleChat from "../../inference/protocols/openai-compatible-chat"
 
 import { Auth, type AnyRoute } from "../../inference/request/api"
@@ -163,6 +165,17 @@ export const fromCatalogModel = (
         .model({ id: resolved.api.id }), { cost: resolved.cost }),
     )
   }
+  if (resolved.api.type === "native" && resolved.api.url) {
+    const protocol = resolved.api.settings.protocol
+    const route = protocol === "openai-responses" ? OpenAIResponses.route
+      : protocol === "anthropic-messages" ? AnthropicMessages.route : undefined
+    if (route) {
+      const auth = key === undefined ? Auth.none
+        : protocol === "anthropic-messages" ? Auth.header("x-api-key", key) : Auth.bearer(key)
+      return Effect.succeed(Object.assign(withDefaults(resolved, route).with({ auth })
+        .model({ id: resolved.api.id }), { cost: resolved.cost }))
+    }
+  }
   return Effect.fail(
     new UnsupportedApiError({
       providerID: resolved.providerID,
@@ -182,9 +195,11 @@ export const resolve = (
   )
 
 export const supported = (model: CatalogModel.Info) =>
-  model.api.type === "aisdk" &&
-  model.api.package === "@ai-sdk/openai-compatible" &&
-  model.api.url !== undefined
+  model.api.url !== undefined && (
+    (model.api.type === "aisdk" && model.api.package === "@ai-sdk/openai-compatible") ||
+    (model.api.type === "native" &&
+      (model.api.settings.protocol === "openai-responses" || model.api.settings.protocol === "anthropic-messages"))
+  )
 
 /** Resolves models from the catalog belonging to the current Location runtime. */
 export const locationLayer = Layer.effect(

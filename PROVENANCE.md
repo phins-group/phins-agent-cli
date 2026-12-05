@@ -16,13 +16,9 @@ Five audio files and 33 themes were compared with upstream reference
 Their inherited MIT attribution is retained. PHINs owns the logo and authorized
 its inclusion. Trademark permission remains separate.
 
-The historical demo comes from MIT-licensed `vercel/ms`.
-[UPSTREAM.json](examples/live/UPSTREAM.json) pins its source and hashes; original
-Zeit copyright/license remain. The added Node oracle is distinct from the
-historical Mocha tests. Seeded fixtures are authored sanity tasks, not upstream
-bug discoveries. Model-generated patches retain review and attribution duties.
+Seeded fixtures are authored sanity tasks, not upstream bug discoveries.
+Model-generated patches retain review and attribution duties.
 
 `configs/source-manifest.json` verifies file integrity, package closure and
 independent dependency links. It is not copyright clearance, a signed attestation
-or proof of independent authorship. See [the submission draft](docs/SUBMISSION.md)
-for the development-period contribution.
+or proof of independent authorship.

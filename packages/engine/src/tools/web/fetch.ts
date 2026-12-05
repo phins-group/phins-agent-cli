@@ -9,6 +9,9 @@ import { PermissionPolicy } from "../../security/permissions/service"
 import { collectBoundedResponseBody } from "./body"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
+import { JobContext } from "../../jobs/context"
+import * as JobHttp from "../../execution/job-http"
+import * as HttpScope from "../../security/grants/http"
 
 export const name = "webfetch"
 export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -120,7 +123,7 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withOriginPermission(
+        [name]: Tool.withJobPermission(Tool.withOriginPermission(
           Tool.make({
             description,
             input: Input,
@@ -128,6 +131,28 @@ export const layer = Layer.effectDiscard(
             toModelOutput: ({ output }) => [{ type: "text", text: output.output }],
             execute: (input, context) =>
               Effect.gen(function* () {
+                const job = yield* JobContext.Current
+                if (job) {
+                  yield* job.check
+                  if (!job.grant.definition.permissions.rules.some((rule) => rule.type === "http"))
+                    return yield* Effect.fail(new Error("Profile has no HTTP rules"))
+                  const url = yield* Effect.try({ try: () => HttpScope.target(input.url), catch: (error) => error })
+                  yield* permission.assert({
+                    action: name, resources: [url.href], sessionID: context.sessionID, agent: context.agent,
+                    source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+                    metadata: { jobURL: url.href },
+                  })
+                  const response = yield* Effect.tryPromise((signal) => JobHttp.get({
+                    url, ...HttpScope.addressPolicy(job.grant.definition, url),
+                    maximumBytes: MAX_RESPONSE_BYTES, signal,
+                    timeoutMs: Math.min((input.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000, job.grant.expiresAt - Date.now()),
+                  })).pipe(Effect.timeout(Duration.seconds(input.timeout ?? DEFAULT_TIMEOUT_SECONDS)))
+                  yield* job.check
+                  if (!isTextualMime(mimeFrom(response.contentType))) return yield* Effect.fail(new Error("Unsupported content type"))
+                  return { url: url.href, contentType: response.contentType, format: input.format,
+                    output: yield* Effect.try({ try: () => convert(response.body.toString("utf8"), response.contentType, input.format),
+                      catch: (error) => error }) }
+                }
                 yield* Effect.try({
                   try: () => assertHttpUrl(new URL(input.url)),
                   catch: (error) => error,
@@ -173,7 +198,7 @@ export const layer = Layer.effectDiscard(
                 }
               }).pipe(Effect.mapError(() => new ToolFailure({ message: `Unable to fetch ${input.url}` }))),
           }),
-        ),
+        )),
       })
       .pipe(Effect.orDie)
   }),

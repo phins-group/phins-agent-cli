@@ -26,6 +26,8 @@ import {
   permission,
   parallel,
   originAware,
+  jobAware,
+  grantedOnly,
   settle,
   validateName,
   ResultFailure,
@@ -56,6 +58,8 @@ export interface Materialization {
   readonly parallel?: (name: string) => boolean
   /** Catalog declaration only. The captured leaf still owns all permission checks. */
   readonly originAware?: (name: string) => boolean
+  readonly jobAware?: (name: string) => boolean
+  readonly grantedOnly?: (name: string) => boolean
   readonly settle: (
     input: ExecuteInput,
   ) => Effect.Effect<Settlement, ToolOutputStore.Error>
@@ -203,6 +207,14 @@ const registryLayer = Layer.effect(
           if (whollyDisabled(permission(registration.tool, name), permissions))
             registrations.delete(name)
         return {
+          jobAware: (name: string) => {
+            const registration = registrations.get(name)
+            return registration ? jobAware(registration.tool) : false
+          },
+          grantedOnly: (name: string) => {
+            const registration = registrations.get(name)
+            return registration ? grantedOnly(registration.tool) : false
+          },
           originAware: (name: string) => {
             const registration = registrations.get(name)
             return registration ? originAware(registration.tool) : false

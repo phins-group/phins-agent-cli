@@ -1,25 +1,28 @@
 # PHINs Agent — standalone builds
 
-Download an archive from the [0.1.2 hackathon preview](https://github.com/phins-group/phins-agent-cli/releases/tag/v0.1.2),
+Download an archive from the [0.2.0 preview](https://github.com/phins-group/phins-agent-cli/releases/tag/v0.2.0),
 extract it, and run **`phins`** (`phins.exe` on Windows). No arguments open the
 TUI. Bun, pnpm and agent package installation are unnecessary. Follow the
-[Quick Start](QUICKSTART.md) for masked Nebius setup and the bundled demo.
+[Quick Start](QUICKSTART.md) for masked provider setup.
 
 ## Choose a build
 
 | Operating system | Direct download | Minimum system |
 | --- | --- | --- |
-| **macOS** | [Apple Silicon / ARM64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.1.2/phins-0.1.2-local-darwin-arm64.tar.gz) · [Intel / x64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.1.2/phins-0.1.2-local-darwin-x64.tar.gz) | macOS 13+ |
-| **Linux** | [x64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.1.2/phins-0.1.2-local-linux-x64.tar.gz) · [ARM64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.1.2/phins-0.1.2-local-linux-arm64.tar.gz) | glibc 2.30+, libstdc++ and libgcc |
-| **Windows** | [Windows x64 ZIP](https://github.com/phins-group/phins-agent-cli/releases/download/v0.1.2/phins-0.1.2-local-windows-x64.zip) | Windows 10 1809+ / Windows 11, Windows Terminal |
+| **macOS** | [Apple Silicon / ARM64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.2.0/phins-0.2.0-local-darwin-arm64.tar.gz) · [Intel / x64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.2.0/phins-0.2.0-local-darwin-x64.tar.gz) | macOS 13+ |
+| **Linux** | [x64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.2.0/phins-0.2.0-local-linux-x64.tar.gz) · [ARM64](https://github.com/phins-group/phins-agent-cli/releases/download/v0.2.0/phins-0.2.0-local-linux-arm64.tar.gz) | glibc 2.30+, libstdc++ and libgcc |
+| **Windows** | [Windows x64 ZIP](https://github.com/phins-group/phins-agent-cli/releases/download/v0.2.0/phins-0.2.0-local-windows-x64.zip) | Windows 10 1809+ / Windows 11, Windows Terminal |
 
 Alpine/musl and 32-bit Windows are unsupported. Windows ARM64 TUI emulation
 is not qualified: the x64 executable passes the version check but crashes during
-TUI startup on the ARM64 CI runner; see the [validation notes](QUICKSTART_VALIDATION.md).
+TUI startup on the ARM64 CI runner.
 No native Windows ARM64 build is provided. The executable reports
-`0.1.2-local`. macOS binaries are ad-hoc signed, not notarized; Windows binaries
+`0.2.0-local`. macOS binaries are ad-hoc signed, not notarized; Windows binaries
 are unsigned. The optional Windows FFF binding imports `VCRUNTIME140.dll` and
 remains disabled by default.
+The Windows build does not include the sandbox helper `srt-win.exe`: background
+jobs without commands work, while sandboxed job commands and durable coding
+jobs need PHINs run from source.
 
 ## Run
 
@@ -37,7 +40,7 @@ Open a terminal in the extracted folder. **macOS / Linux:**
 .\phins.exe
 ```
 
-Setup masks the key and recommends NVIDIA Nemotron on Nebius Token Factory.
+Setup masks the key and recommends the preset default model on Nebius Token Factory.
 Use `/setup` or `/models` in the TUI to change settings. Open a project by
 passing its path to the executable. Piped input receives an explicit error
 with the `phins ask` alternative. Use a real terminal; do not double-click
@@ -66,9 +69,9 @@ spaces and a non-ASCII character. Windows uses
 native ConPTY. This makes no inference request. A ConPTY check does not replace
 human visual review in Windows Terminal.
 
-The [validation report](QUICKSTART_VALIDATION.md) distinguishes native macOS,
-Rosetta, Linux containers/emulation and Windows checks. The reviewed macOS
-sandbox and independent verification remain the qualified coding-demo path.
+Native macOS, Rosetta, Linux containers/emulation and Windows checks are
+qualified separately. The reviewed macOS sandbox and independent verification
+remain the qualified hardened coding path.
 Other startup checks do not qualify every tool, terminal, hardened workflow or
 provider inference on that platform. A requested unavailable sandbox fails closed.
 
@@ -114,4 +117,4 @@ this permission check. Broad access still causes the runtime to refuse access.
 
 For native Windows compilation, use the pinned Bun x64 baseline runtime selected
 by the native workflow. This avoids Bun 1.3.12 trying to extract a different
-compiler executable during the build. Judge downloads need no Bun installation.
+compiler executable during the build. Release downloads need no Bun installation.

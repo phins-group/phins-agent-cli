@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "id": "example.node-docs",
+  "name": "Read Node.js documentation",
+  "description": "Read workspace files and fetch Node.js API documentation through scoped GET requests.",
+  "revision": 1,
+  "permissions": {
+    "unmatched": "deny",
+    "rules": [
+      {
+        "id": "workspace-read",
+        "type": "filesystem",
+        "effect": "allow",
+        "root": "workspace",
+        "paths": ["**"],
+        "access": ["read"]
+      },
+      {
+        "id": "node-api-docs",
+        "type": "http",
+        "effect": "allow",
+        "method": "GET",
+        "origin": "https://nodejs.org",
+        "pathPrefix": "/api",
+        "addressSpace": "public"
+      }
+    ]
+  },
+  "execution": {
+    "sandbox": "required",
+    "processNetwork": "deny",
+    "environment": "minimal"
+  },
+  "defaults": {
+    "limits": {
+      "maxModelCalls": 30,
+      "maxEstimatedTokens": 200000,
+      "maxActiveSeconds": 600,
+      "maxElapsedSeconds": 3600,
+      "maxProcessSeconds": 30
+    },
+    "approval": {
+      "onRequired": "suspend-job",
+      "requestTimeoutSeconds": 3600
+    }
+  }
+}

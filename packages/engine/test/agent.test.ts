@@ -119,9 +119,11 @@ describe("AgentV2", () => {
         "compaction",
         "explore",
         "general",
+        "phins",
         "plan",
         "summary",
         "title",
+        "verifier",
       ])
       const effects = Object.fromEntries(
         agents.map((item) => [
@@ -134,19 +136,50 @@ describe("AgentV2", () => {
         compaction: "deny",
         explore: "deny",
         general: "ask",
+        phins: "ask",
         plan: "deny",
         summary: "deny",
         title: "deny",
+        verifier: "ask",
       })
-      for (const action of ["formatter"])
-        expect(Object.fromEntries(agents.map((item) => [
-          item.id, PermissionPolicy.evaluate(action, "configured-command", item.permissions).effect,
-        ]))).toEqual(effects)
+      // The verifier may re-run checks but never rewrites files through a formatter.
+      expect(Object.fromEntries(agents.map((item) => [
+        item.id, PermissionPolicy.evaluate("formatter", "configured-command", item.permissions).effect,
+      ]))).toEqual({ ...effects, verifier: "deny" })
 
       const build = agents.find((item) => item.id === "build")
       expect(build?.permissions).toContainEqual({ action: "*", resource: "*", effect: "allow" })
       expect(PermissionPolicy.evaluate("bash", "pwd", build?.permissions ?? []).effect).toBe("ask")
       expect(PermissionPolicy.evaluate("doom_loop", "echo", build?.permissions ?? []).effect).toBe("ask")
+
+      const verifier = agents.find((item) => item.id === "verifier")
+      expect(PermissionPolicy.evaluate("edit", "outputs/report.md", verifier?.permissions ?? []).effect).toBe("deny")
+      expect(PermissionPolicy.evaluate("task", "general", verifier?.permissions ?? []).effect).toBe("deny")
+      const phins = agents.find((item) => item.id === "phins")
+      expect(PermissionPolicy.evaluate("question", "*", phins?.permissions ?? []).effect).toBe("allow")
+      expect(PermissionPolicy.evaluate("read", ".env", phins?.permissions ?? []).effect).toBe("ask")
+      // Only the main agent drafts routines; build and subagents cannot.
+      expect(PermissionPolicy.evaluate("routine", "*", phins?.permissions ?? []).effect).toBe("allow")
+      expect(PermissionPolicy.evaluate("routine", "*", build?.permissions ?? []).effect).toBe("deny")
+      expect(PermissionPolicy.evaluate("routine", "*", agents.find((item) => item.id === "general")?.permissions ?? []).effect).toBe("deny")
+    }),
+  )
+
+  it.effect("selects the general agent by default unless configuration chooses another", () =>
+    Effect.gen(function* () {
+      const agent = yield* AgentRegistry.Service
+      yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agent) })).pipe(
+        Effect.provideService(
+          Location.Service,
+          Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
+        ),
+      )
+      expect((yield* agent.default())?.id).toBe(AgentPlugin.generalID)
+      expect((yield* agent.select()).id).toBe(AgentPlugin.generalID)
+
+      // ConfigAgentPlugin runs after AgentPlugin and applies `default_agent` this way.
+      yield* agent.transform((editor) => editor.default(AgentRegistry.defaultID))
+      expect((yield* agent.default())?.id).toBe(AgentRegistry.defaultID)
     }),
   )
 })

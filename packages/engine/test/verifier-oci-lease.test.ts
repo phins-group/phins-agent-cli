@@ -9,6 +9,9 @@ import { VerifierRegistry } from "../src/verification/registry"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
+// POSIX only: the OCI verifier runs on macOS and Linux.
+const posixOnly = process.platform === "win32"
+
 const LEASE_ID = VerifierOciLease.LeaseID.make("1".repeat(32))
 const SECOND_LEASE_ID = VerifierOciLease.LeaseID.make("0".repeat(32))
 const OWNER = "00000000-0000-4000-8000-000000000001"
@@ -114,7 +117,7 @@ const exists = async (target: string) => {
   }
 }
 
-describe("VerifierOciLease", () => {
+describe.skipIf(posixOnly)("VerifierOciLease", () => {
   it.effect("prepares one canonical durable intent and derived subject", () =>
     withFixture((value) =>
       Effect.gen(function* () {

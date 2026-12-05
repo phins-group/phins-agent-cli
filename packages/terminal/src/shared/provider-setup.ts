@@ -6,7 +6,7 @@ import { mkdir, open, lstat } from "node:fs/promises"
 import path from "node:path"
 import preset from "../../../../configs/nebius.example.json"
 import { readJson, writeJsonAtomic } from "./storage"
-import { preferredNebiusModel, type ModelChoice } from "./model-info"
+import { recommendedModel, type ModelChoice } from "./model-info"
 
 export type SelectedModel = { providerID: string; modelID: string }
 export function selectedModel(value: unknown): SelectedModel | undefined {
@@ -106,7 +106,7 @@ export const providerSetup = Effect.fn("terminal.provider.setup")(function* <R>(
     supportsTools: item.enabled && item.status !== "deprecated" && item.capabilities.tools,
     value: { providerID, modelID: item.id },
   }))
-  const preferred = preferredNebiusModel(choices)
+  const preferred = recommendedModel(choices)
   // Both frontends initially select the first choice. Keep every other model available.
   const ordered = preferred ? [preferred, ...choices.filter((item) => item !== preferred)] : choices
   return yield* prompts.model({

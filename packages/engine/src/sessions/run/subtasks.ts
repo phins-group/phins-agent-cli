@@ -19,6 +19,9 @@ import { legacyInfo } from "../info"
 import { CatalogModel } from "../../inference/catalog/model"
 import type { Permission } from "../../contracts/security/permission"
 
+export const maxSubtasks = 4
+const exploreConcurrency = 2
+
 export class Failed extends Schema.TaggedErrorClass<Failed>()(
   "Subtask.Failed",
   {
@@ -44,7 +47,12 @@ export interface Output {
 export interface Interface {
   readonly parentID: SessionSchema.ID
   readonly run: (input: Input) => Effect.Effect<Output, Failed>
+  readonly explore: (inputs: readonly Input[]) => Effect.Effect<readonly ExploreResult[], Failed>
 }
+
+type ExploreResult =
+  | (Output & { readonly status: "completed" })
+  | { readonly status: "failed"; readonly text: string }
 
 /** Installed only by the current local coordinator, never from request input. */
 export const Current = Context.Reference<Interface | undefined>(
@@ -61,9 +69,7 @@ export function make(options: {
   const { db, events, store } = options
   return (parentID: SessionSchema.ID): Interface => {
     let count = 0
-    return {
-      parentID,
-      run: Effect.fn("Subtask.run")(function* (input) {
+    const run = Effect.fn("Subtask.run")(function* (input: Input, explore?: true) {
         const parent = yield* store.get(parentID)
         if (
           !parent ||
@@ -84,12 +90,12 @@ export function make(options: {
               }),
           ),
         )
-        if (++count > 4)
+        if (++count > maxSubtasks)
           return yield* new Failed({
-            message: "At most four foreground subtasks are allowed per run",
+            message: `At most ${maxSubtasks} foreground subtasks are allowed per run`,
           })
         const id = SessionSchema.ID.make(
-          `ses_task_${createHash("sha256")
+          `ses_${explore ? "explore" : "task"}_${createHash("sha256")
             .update(JSON.stringify([parentID, input.key]))
             .digest("hex")}`,
         )
@@ -146,13 +152,14 @@ export function make(options: {
           prompt: Prompt.make({ text: input.prompt }),
           delivery: "queue",
         }).pipe(Effect.orDie)
-        const run = Effect.gen(function* () {
+        const execute = Effect.gen(function* () {
           // Parent permissions are a ceiling; selecting a more powerful agent
           // cannot bypass deny or turn an ask into automatic permission.
           yield* Delegation.restrict(
             {
               sessionID: id,
               rules: input.rules,
+              explore,
               valid: SessionInputOrigin.requireLocal(db, parentID).pipe(
                 Effect.as(true),
                 Effect.catch(() => Effect.succeed(false)),
@@ -169,7 +176,7 @@ export function make(options: {
             ),
           )
         })
-        yield* run
+        yield* execute
         const messages = yield* store
           .messages({ sessionID: id, order: "desc", limit: 100 })
           .pipe(Effect.orDie)
@@ -184,6 +191,19 @@ export function make(options: {
           .map((part) => part.text)
           .join("\n")
         return { sessionID: id, text: text.slice(0, 32_000) }
+    })
+    return {
+      parentID,
+      run,
+      explore: (inputs) => Effect.suspend(() => {
+        if (inputs.length < 2 || inputs.length + count > maxSubtasks)
+          return Effect.fail(new Failed({ message: "Explore requires two or more searches within the remaining subtask allowance" }))
+        return Effect.forEach(inputs, (input) =>
+          run(input, true).pipe(
+            Effect.map((output): ExploreResult => ({ ...output, status: "completed" })),
+            Effect.catchTag("Subtask.Failed", (error) =>
+              Effect.succeed<ExploreResult>({ status: "failed", text: error.message })),
+          ), { concurrency: exploreConcurrency })
       }),
     }
   }

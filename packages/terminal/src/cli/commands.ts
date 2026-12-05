@@ -5,6 +5,11 @@
  */
 import { Argument, Flag } from "effect/unstable/cli"
 import { CommandTree } from "./command-tree"
+import { ProfileCommands } from "./profile-commands"
+import { JobCommands } from "./job-commands"
+import { RoutineCommands } from "./routine-commands"
+import { McpCommands } from "./mcp-commands"
+import { SandboxCommands } from "./sandbox-commands"
 
 declare const PHINS_CLI_NAME: string | undefined
 
@@ -22,6 +27,11 @@ export const Commands = CommandTree.defineCommand(
       recordOnly: Flag.boolean("record-only").pipe(Flag.withDefault(false)),
     },
     commands: [
+      ProfileCommands,
+      JobCommands,
+      RoutineCommands,
+      McpCommands,
+      SandboxCommands,
       CommandTree.defineCommand("setup", {
         description: "Set an API key and choose a model locally; no inference",
         params: { project: Flag.string("project").pipe(Flag.optional) },
@@ -52,6 +62,7 @@ export const Commands = CommandTree.defineCommand(
           agent: Flag.string("agent").pipe(Flag.optional),
           id: Flag.string("id").pipe(Flag.optional),
           recordOnly: Flag.boolean("record-only").pipe(Flag.withDefault(false)),
+          impact: Flag.boolean("impact").pipe(Flag.withDefault(false)),
           format: Flag.choice("format", ["text", "json"]).pipe(
             Flag.withDefault("text"),
           ),

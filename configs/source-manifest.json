@@ -244,11 +244,11 @@
     },
     {
       "path": "install.ps1",
-      "sha256": "4b53af0555d841e200447fd72dfb0544be56aee81b19771c5a237782f6bd9097"
+      "sha256": "65e571327673a842eb897707ee8904e18e076d599ee70f8ffdd00aec05a47d78"
     },
     {
       "path": "install.sh",
-      "sha256": "0e239ddb947976f6ed8ed64836ff0b3fb243f7c06d241ac9cee801407e7d5775"
+      "sha256": "21438b48947e9a60c15a778b46c574b04fa69439e801b58399221b132f41724c"
     },
     {
       "path": "notices/bun-LICENSE.md",

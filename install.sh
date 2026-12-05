@@ -32,17 +32,17 @@ main() {
   target=$os-$cpu
   case "$target" in
     darwin-arm64)
-      archive_sha256=f4606728fc92d17718e500bcde68969d56b58f93e1a99a0d70e621eae3d20b9b
-      binary_sha256=bfcf369d1b987738dd16c48a646aee4f8cda91c0b911df2feae128c484154e6b ;;
+      archive_sha256=3a1436fccfcf515037657fd06b244539479e0a2d45fc4ec44e93c0824f120f6c
+      binary_sha256=620d4df1afec21870ddc6d543c414fd4d2afd042b5d575bb24779833a7e42178 ;;
     darwin-x64)
-      archive_sha256=c7a9c37c77551be9ee258151e83123d9d8234e313fa7f2534945e5d32600cf96
-      binary_sha256=a4173ad571d326ad1fbb862729ca73420f850e550e051e92a0952a0dec799c20 ;;
+      archive_sha256=992bbb63f62bf04afba277e4f0b2394e975a6fbc1e8df8dcecaa750b3a6fdc06
+      binary_sha256=7d0d0f2c94c974cea6a7f1883f392b3290e264b1ab8d0f8ed56fbd85bdd6bb57 ;;
     linux-arm64)
-      archive_sha256=929738a5daca3b696afc3a92cd67ff608322e6186c3059aa2cb4dd4e5d5b6844
-      binary_sha256=3cfdb92a190fddbeec55046c2d9da923c970f49303a1344befd5ec2451100f60 ;;
+      archive_sha256=0d24aa754f5c3a2a0095ddad9f3a7f66f545771382a016ad94f46be2dc100b7a
+      binary_sha256=f3b2ba4693ff361e8c6bea0c6fc75825ff12418092db0b8902e615f3f0f3e465 ;;
     linux-x64)
-      archive_sha256=ddf42a6dddbc7812435776f01bc57998a7ee4d00c784c255667f1a42f6d4141f
-      binary_sha256=4326666a6dfdd0234e59f75cac7785f267f405708e3d681914f44f49efdcc438 ;;
+      archive_sha256=250b6845d11e381e86f7a6d2987d89513931806c1587ddc4b8007768956b711c
+      binary_sha256=13254c8efaaf6c38a15c811e6f8f249d8274de7c9ac3fa3743b893258f1d3cd5 ;;
   esac
   for tool in curl tar mktemp cut awk; do
     command -v "$tool" >/dev/null 2>&1 || die "Required tool missing: $tool."

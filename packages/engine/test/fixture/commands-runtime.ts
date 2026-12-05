@@ -58,7 +58,6 @@ try {
     JSON.stringify({
       model: "fixture/fixture",
       snapshots: false,
-      default_agent: "build",
       agents: {
         build: {
           permissions: [{ action: "bash", resource: "*", effect: "allow" }],

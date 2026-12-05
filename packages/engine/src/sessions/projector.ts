@@ -372,7 +372,6 @@ export const layer = Layer.effect(
           sessionID: event.data.sessionID,
           prompt: event.data.prompt,
           delivery: event.data.delivery,
-          targetRunID: event.data.targetRunID,
           timeCreated: event.data.timestamp,
           promotedSeq: event.durable.seq,
         })
@@ -403,7 +402,6 @@ export const layer = Layer.effect(
           sessionID: event.data.sessionID,
           prompt: event.data.prompt,
           delivery: event.data.delivery,
-          targetRunID: event.data.targetRunID,
           timeCreated: event.data.timestamp,
         })
       }),

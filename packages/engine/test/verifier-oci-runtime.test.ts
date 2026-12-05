@@ -9,12 +9,9 @@ import { VerifierOciRuntime } from "../src/verification/oci/runtime"
 import { TrustedFile } from "../src/verification/trusted-file"
 import { testEffect } from "./lib/effect"
 
-// POSIX only: the OCI verifier runs on macOS and Linux.
-const posixOnly = process.platform === "win32"
-
 const it = testEffect(ProcessRunner.defaultLayer)
 
-describe.skipIf(posixOnly)("VerifierOciRuntime", () => {
+describe("VerifierOciRuntime", () => {
   it.effect(
     "is explicitly unavailable when OCI containment is not configured",
     () =>

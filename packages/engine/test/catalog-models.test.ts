@@ -40,7 +40,7 @@ test("provider models use authenticated metadata only and persist separately for
     expect(files[0]).not.toContain("synthetic")
     const file = path.join(directory, files[0]!)
     expect(await readFile(file, "utf8")).not.toContain("synthetic-first-key")
-    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600)
+    expect((await stat(file)).mode & 0o777).toBe(0o600)
   } finally {
     server.stop(true)
     await rm(directory, { recursive: true, force: true })

@@ -13,8 +13,6 @@ import { LocationMutation } from "../../workspace/mutations"
 import { PermissionPolicy } from "../../security/permissions/service"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
-import * as JobFiles from "../../jobs/files"
-import { JobContext } from "../../jobs/context"
 
 export const name = "write"
 
@@ -52,7 +50,7 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withJobPermission(Tool.withOriginPermission(
+        [name]: Tool.withOriginPermission(
           Tool.withPermission(
             Tool.make({
               description:
@@ -62,26 +60,20 @@ export const layer = Layer.effectDiscard(
               toModelOutput: ({ output }) => [{ type: "text", text: toModelOutput(output) }],
               execute: (input, context) =>
                 Effect.gen(function* () {
-                  const jobTarget = yield* JobFiles.check(input.path, true)
                   const source = {
                     type: "tool" as const,
                     messageID: context.assistantMessageID,
                     callID: context.toolCallID,
                   }
                   const target = yield* mutation.resolve({ path: input.path, kind: "file" })
-                  const importScope = yield* JobContext.Import
                   const external = target.externalDirectory
-                  if (external && !jobTarget)
+                  if (external)
                     yield* permission.assert({
                       ...LocationMutation.externalDirectoryPermission(external),
                       sessionID: context.sessionID,
                       agent: context.agent,
                       source,
                     })
-                  if (importScope?.before !== null && importScope) yield* permission.assert({
-                    action: "read", resources: [target.resource], save: ["*"], sessionID: context.sessionID,
-                    agent: context.agent, source, metadata: { jobTarget: target.canonical },
-                  })
                   yield* permission.assert({
                     action: "edit",
                     resources: [target.resource],
@@ -89,24 +81,13 @@ export const layer = Layer.effectDiscard(
                     sessionID: context.sessionID,
                     agent: context.agent,
                     source,
-                    ...(jobTarget ? { metadata: { jobTarget: target.canonical } } : {}),
                   })
-                  yield* JobFiles.check(input.path, true)
-                  const importing = yield* JobContext.Import
-                  if (importing) {
-                    if (importing.after === null || importing.after !== input.content) return yield* Effect.die("Import content changed")
-                    yield* JobFiles.startMutation
-                    yield* JobFiles.check(input.path, true)
-                    return yield* importing.before === null
-                      ? files.create({ target, content: input.content })
-                      : files.writeIfUnchanged({ target, expected: Buffer.from(importing.before), content: input.content })
-                  }
                   return yield* files.writeTextPreservingBom({ target, content: input.content })
                 }).pipe(Effect.mapError(() => new ToolFailure({ message: `Unable to write ${input.path}` }))),
             }),
             "edit",
           ),
-        )),
+        ),
       })
       .pipe(Effect.orDie)
   }),

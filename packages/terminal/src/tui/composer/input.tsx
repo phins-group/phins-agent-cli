@@ -286,12 +286,11 @@ export function Prompt(props: PromptProps) {
     ),
   )
 
-  // Prefer the durable mode when resuming after a plan handoff.
+  // Initialize agent/model/variant from last user message when session changes
   let syncedSessionID: string | undefined
   createEffect(() => {
     const sessionID = props.sessionID
     const msg = lastUserMessage()
-    const selectedAgent = (sessionID ? sync.session.get(sessionID)?.agent : undefined) ?? msg?.agent
 
     if (sessionID !== syncedSessionID) {
       if (!sessionID || !msg) return
@@ -299,10 +298,10 @@ export function Prompt(props: PromptProps) {
       syncedSessionID = sessionID
 
       // Only set agent if it's a primary agent (not a subagent)
-      const isPrimaryAgent = local.agent.list().some((x) => x.name === selectedAgent)
-      if (selectedAgent && isPrimaryAgent) {
+      const isPrimaryAgent = local.agent.list().some((x) => x.name === msg.agent)
+      if (msg.agent && isPrimaryAgent) {
         // Keep command line --agent if specified.
-        if (!args.agent) local.agent.set(selectedAgent)
+        if (!args.agent) local.agent.set(msg.agent)
         if (msg.model) {
           local.model.set(msg.model)
           local.model.variant.set(msg.model.variant)

@@ -315,15 +315,6 @@ describe("ToolRegistry", () => {
         }),
       ).toMatchObject({ type: "error", value: expect.stringContaining("Invalid tool input") })
       expect(executed).toEqual(["yes"])
-      // Malformed JSON arguments arrive as raw text and are reported so the model can retry.
-      expect(
-        yield* executeTool(service, {
-          sessionID,
-          ...identity,
-          call: { type: "tool-call", id: "malformed-json", name: "transformed", input: '{"value": tru' },
-        }),
-      ).toMatchObject({ type: "error", value: expect.stringContaining("not valid JSON") })
-      expect(executed).toEqual(["yes"])
 
       yield* service.register({
         invalid_output: Tool.make({

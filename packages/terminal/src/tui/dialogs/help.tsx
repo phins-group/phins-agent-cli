@@ -37,7 +37,7 @@ function DisplayOptions() {
   ]} />
 }
 
-export function HelpDialog(props: { onSelectSkill: (name: string) => void; onSkillDraft?: (draft: string) => void; agent?: string }) {
+export function HelpDialog(props: { onSelectSkill: (name: string) => void }) {
   const dialog = useDialog()
   const { theme } = useTheme()
   const dimensions = useTerminalDimensions()
@@ -51,7 +51,7 @@ export function HelpDialog(props: { onSelectSkill: (name: string) => void; onSki
     .catch(() => []))
   const display = () => dialog.replace(() => <DisplayOptions />)
   const mcp = () => dialog.replace(() => <McpStatusDialog />)
-  const selectSkill = () => dialog.replace(() => <SkillPickerDialog onSelect={props.onSelectSkill} onDraft={props.onSkillDraft} agent={props.agent} />)
+  const selectSkill = () => dialog.replace(() => <SkillPickerDialog onSelect={props.onSelectSkill} />)
   useBindings(() => ({ bindings: [
     { key: "return", desc: "Close help", cmd: () => dialog.clear() },
     { key: "ctrl+t", desc: "Display options", cmd: display },

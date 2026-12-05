@@ -55,7 +55,7 @@ test.skipIf(process.platform !== "win32")("native Windows ACL works without Powe
     expect(await windowsRuntimePrivacy(file)).toBe(true)
     // An independent OS tool mutates the ACL; the checker must detect it.
     execFileSync(path.join(process.env.SystemRoot!, "System32/icacls.exe"),
-      [file, "/grant", "*S-1-1-0:R"], { windowsHide: true, timeout: 60_000, stdio: "pipe" })
+      [file, "/grant", "*S-1-1-0:R"], { windowsHide: true, timeout: 10_000, stdio: "pipe" })
     expect(await windowsRuntimePrivacy(file)).toBe(false)
     await expect(windowsRuntimePrivacy(file, true)).rejects.toThrow("Runtime directory")
     expect(await windowsRuntimePrivacy(directory)).toBe(true)

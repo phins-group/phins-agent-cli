@@ -9,16 +9,12 @@ import { Flock } from "@phins/engine/shared/flock"
 import { InstallationVersion } from "@phins/engine/runtime/version"
 import { SessionExecution } from "@phins/engine/sessions/run/execution"
 import { SessionStore } from "@phins/engine/sessions/store"
-import { JobWorker } from "@phins/engine/jobs/worker"
-import { Routines } from "@phins/engine/jobs/routines"
 import { Session as SessionSchema } from "@phins/engine/contracts/session/info"
 import { AbsolutePath } from "@phins/engine/shared/schema"
 import { SessionsCursor } from "@phins/engine/transport/api/resources/session"
 
 import { Credential } from "@phins/engine/security/credentials"
 import { PermissionSaved } from "@phins/engine/security/permissions/saved"
-import { localProjectEditing } from "@phins/engine/security/launcher-policy"
-import { codingToolProfile, interactiveProfile } from "@phins/engine/security/profiles/interactive"
 
 import { ServerRuntime } from "@phins/engine/transport/host/runtime"
 import { ServiceControl } from "@phins/engine/transport/host/service-control"
@@ -35,43 +31,19 @@ import {
 } from "./registry"
 import type { AgentMode } from "./process"
 
-function interactiveImages(files: unknown): boolean {
-  if (files === undefined) return true
-  if (!interactiveProfile?.input?.images || !Array.isArray(files) || files.length > 2) return false
-  return files.every((file: unknown) => {
-    if (!file || typeof file !== "object") return false
-    const { mime, uri, name } = file as Record<string, unknown>
-    if (Object.keys(file).some((key) => key !== "mime" && key !== "uri" && key !== "name") ||
-        (mime !== "image/png" && mime !== "image/jpeg") || typeof uri !== "string" ||
-        typeof name !== "string" || !name || name.length > 180) return false
-    const prefix = `data:${mime};base64,`
-    if (!uri.startsWith(prefix) || uri.length > prefix.length + 174_764) return false
-    const encoded = uri.slice(prefix.length)
-    const bytes = Buffer.from(encoded, "base64")
-    return bytes.length > 0 && bytes.length <= 128 * 1024 && bytes.toString("base64") === encoded &&
-      (mime === "image/png" ? bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
-        : bytes.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex")))
-  })
-}
-
 export async function runAgentHost(input: {
   directory: string
   nonce: string
   mode: AgentMode
-}, shutdown?: AbortSignal) {
-  const idleOption = process.env.PHINS_AGENT_IDLE_TIMEOUT_SECONDS ?? "15"
-  const idleTimeoutMs = Number(idleOption) * 1_000
-  if (!/^\d+$/.test(idleOption) || !Number.isSafeInteger(idleTimeoutMs))
-    throw new Error("PHINS_AGENT_IDLE_TIMEOUT_SECONDS must be a non-negative integer.")
+}) {
   const directory = await projectDirectory(input.directory)
   const lock = await Flock.acquire(`agent-host-${projectKey(directory)}`, {
     dir: path.join(AppPaths.directories.state, "locks"),
     timeoutMs: 0,
     recoverDeadOwner: true,
-    signal: shutdown,
   })
   try {
-    await projectRuntime(input, directory, idleTimeoutMs, shutdown)
+    await projectRuntime(input, directory)
   } finally {
     await lock.release()
   }
@@ -80,8 +52,6 @@ export async function runAgentHost(input: {
 async function projectRuntime(
   input: { nonce: string; mode: AgentMode },
   directory: string,
-  idleTimeoutMs: number,
-  shutdown?: AbortSignal,
 ) {
   const id = randomUUID(),
     password = randomBytes(32).toString("hex")
@@ -101,9 +71,6 @@ async function projectRuntime(
   )
   const execution = Context.get(context, SessionExecution.Service)
   const store = Context.get(context, SessionStore.Service)
-  const jobs = Context.get(context, JobWorker.Service)
-  const routines = Context.get(context, Routines.Service)
-  const busy = async () => await run(jobs.busy(directory)) || await run(routines.busy(directory))
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect)
   const clients = createClientLeases({
     keepRemote: false,
@@ -168,25 +135,15 @@ async function projectRuntime(
     if (request.headers.get("x-phins-service-generation") !== id)
       return json("The service generation has changed", 409)
     if (closing) return json("Agent đang đóng, không nhận thêm yêu cầu.", 503)
-    idleSince = performance.now()
     const clientID = request.headers.get("x-phins-agent-client")
     try {
       if (url.pathname.startsWith("/api/agent/")) {
         if (request.method === "GET" && url.pathname === "/api/agent/status")
           return Response.json({
             protocol: "phins.agent-runtime.v1",
-            version: InstallationVersion,
-            contract: 3,
-            capabilities: ["stop-reason-codes", "run-telemetry", "budget-v2", "build-prompt-v2", "coding-workflow-v2",
-              "folder-file-scope-v1", "coding-tool-profile-v1", "run-usage-telemetry-v1",
-              ...(process.platform === "darwin" ? ["folder-shell-v1"] : [])],
             id,
             directory,
             mode: input.mode,
-            targetedSteer: !interactiveProfile,
-            localProjectEditing: localProjectEditing || undefined,
-            profile: interactiveProfile?.binding,
-            codingToolProfile: codingToolProfile?.binding,
             sessions: clients.sessions(),
             foregroundSessions: clients.foregroundSessions(),
             owners: clients.owners(),
@@ -226,9 +183,9 @@ async function projectRuntime(
           return Response.json({ released: clients.releaseObserver(clientID, true) })
         if (url.pathname === "/api/agent/close-idle") {
           await clients.prune()
-          if (!clients.idle || await busy()) return Response.json({ closed: false })
+          if (!clients.idle) return Response.json({ closed: false })
           closing = true
-          setTimeout(() => finishHost?.(), 50)
+          setTimeout(() => { void stop().finally(() => finishHost?.()) }, 50)
           return Response.json({ closed: true }, { status: 202 })
         }
         // Closing is exact-lease and retry-safe, including a lost release ACK
@@ -248,17 +205,6 @@ async function projectRuntime(
           await clients.close(clientID, body.background)
         } else return json("Không tìm thấy thao tác Agent.", 404)
         return Response.json({ ok: true })
-      }
-      if (interactiveProfile) {
-        const hasSkills = !!interactiveProfile.input?.skills.length
-        const allowed = request.method === "POST"
-          ? url.pathname === "/api/session" || /^\/api\/session\/[^/]+\/(prompt|interrupt)$/.test(url.pathname) ||
-            (hasSkills && /^\/api\/session\/[^/]+\/skill$/.test(url.pathname))
-          : request.method === "GET" && (
-              url.pathname === "/api/capabilities" || (hasSkills && url.pathname === "/api/skill/inspection") ||
-              /^\/api\/session\/[^/]+\/(snapshot|event|input\/[^/]+)$/.test(url.pathname)
-            )
-        if (!allowed) return json("Operation is outside the interactive profile", 403)
       }
       // A project runtime may observe only its own project, including on reads.
       const belongs = async (value: string) =>
@@ -320,34 +266,14 @@ async function projectRuntime(
       if (!["GET", "HEAD"].includes(request.method)) {
         clients.heartbeat(clientID)
         await clients.prune()
-        const jsonBody = request.headers.get("content-type")?.startsWith("application/json")
-        if (interactiveProfile && !jsonBody)
-          return json("Interactive operations require a JSON body", 415)
-        if (jsonBody) {
+        if (
+          request.headers.get("content-type")?.startsWith("application/json")
+        ) {
           const body = (await request.clone().json()) as {
             id?: string
             directory?: string
             location?: { directory?: string }
-            agent?: unknown
-            model?: unknown
-            targetRunID?: unknown
-            delivery?: unknown
-            selection?: unknown
-            skill?: unknown
-            resume?: unknown
-            prompt?: Record<string, unknown>
           }
-          if (interactiveProfile && (body.agent !== undefined || body.model !== undefined ||
-              (url.pathname.endsWith("/prompt") &&
-                (body.targetRunID !== undefined || body.delivery !== undefined ||
-                  !body.prompt || typeof body.prompt.text !== "string" ||
-                  Object.keys(body.prompt).some((key) => key !== "text" && key !== "files") ||
-                  !interactiveImages(body.prompt.files)))))
-            return json("Interactive sessions require the configured model and allowed inputs", 403)
-          if (interactiveProfile && url.pathname.endsWith("/skill") &&
-              (body.resume !== false || !body.selection ||
-                !interactiveProfile.input?.skills.some(({ name }) => name === body.skill)))
-            return json("Interactive skills require a selection from the pinned catalog", 403)
           if (
             (body.directory && !(await belongs(body.directory))) ||
             (body.location?.directory &&
@@ -415,8 +341,8 @@ async function projectRuntime(
   const connection = { authorization, "x-phins-service-generation": id }
   let timer: ReturnType<typeof setInterval> | undefined
   let finishHost: (() => void) | undefined
-  let pendingTick = false
-  let idleSince: number | undefined
+  let pendingTick = false,
+    lastUsed = Date.now()
   
   let stopping: Promise<void> | undefined
   const stop = () => {
@@ -425,23 +351,16 @@ async function projectRuntime(
     if (timer) clearInterval(timer)
     return stopping = (async () => {
       try {
-        try {
-          for (const session of clients.sessions())
-            await run(execution.interrupt(SessionSchema.ID.make(session)))
-        } finally {
-          try {
-            await web.dispose()
-          } finally {
-            await Effect.runPromise(Scope.close(scope, Exit.void))
-          }
-        }
+        for (const session of clients.sessions())
+          await run(execution.interrupt(SessionSchema.ID.make(session)))
+        await web.dispose()
+        await Effect.runPromise(Scope.close(scope, Exit.void))
+        if (registration) await removeRegistration(registration)
       } finally {
         server.stop(true)
-        if (registration) await removeRegistration(registration)
       }
     })()
   }
-  let onSignal: (() => void) | undefined
   try {
     const ready = await fetch(new URL("/api/capabilities", server.url), {
       headers: connection,
@@ -467,14 +386,14 @@ async function projectRuntime(
     )
     // The caller closes the private handshake pipe. Runtime logging stays on stderr.
     console.log = (...values: unknown[]) => console.error(...values)
-    const finished = new Promise<void>((resolve, reject) => {
-      finishHost = onSignal = () => {
-        void stop().then(resolve, reject)
+    const finished = new Promise<void>((resolve) => {
+      finishHost = resolve
+      const signal = () => {
+        void stop().finally(resolve)
       }
-      process.once("SIGTERM", onSignal)
-      process.once("SIGINT", onSignal)
-      shutdown?.addEventListener("abort", onSignal, { once: true })
-      void run(control.awaitShutdown).then(finishHost, reject)
+      process.once("SIGTERM", signal)
+      process.once("SIGINT", signal)
+      void run(control.awaitShutdown).then(() => stop().finally(resolve))
       timer = setInterval(() => {
         try { boundAgentLog(path.join(AppPaths.directories.log, `agent-${projectKey(directory)}.log`)) }
         catch { /* Diagnostics must not interrupt Agent execution. */ }
@@ -483,35 +402,28 @@ async function projectRuntime(
         void (async () => {
           await clients.expire()
           await clients.prune()
-          await run(routines.tick(directory))
-          await run(jobs.tick(directory))
-          const jobsBusy = await busy()
-          if (!clients.idle || jobsBusy) {
-            idleSince = undefined
+          if (
+            !clients.idle
+          ) {
+            lastUsed = Date.now()
             return
           }
 
-          const now = performance.now()
-          idleSince ??= now
-          if (idleTimeoutMs > 0 && now - idleSince >= idleTimeoutMs) finishHost?.()
+          if (
+            Date.now() - lastUsed >= 15_000 &&
+            clients.idle
+          ) await stop().finally(resolve)
         })()
           .catch((error) => console.error("Agent lifecycle: " + String(error)))
           .finally(() => {
             pendingTick = false
           })
       }, 1000)
-      if (shutdown?.aborted) onSignal()
     })
     
     await finished
   } catch (error) {
     await stop()
     throw error
-  } finally {
-    if (onSignal) {
-      process.removeListener("SIGTERM", onSignal)
-      process.removeListener("SIGINT", onSignal)
-      shutdown?.removeEventListener("abort", onSignal)
-    }
   }
 }

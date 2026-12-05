@@ -7,8 +7,9 @@ import type { EventBus } from "../../runtime/events/bus"
 import { SessionEvent } from "../../contracts/events/session"
 import { SessionMessage } from "../messages/service"
 import { Session as SessionSchema } from "../../contracts/session/info"
-import * as RunBudget from "../run/budget"
-import * as LocalPolicy from "../../security/launcher-policy"
+import { Token } from "../../shared/token"
+
+const DEFAULT_BUFFER = 20_000
 const DEFAULT_KEEP_TOKENS = 8_000
 const TOOL_OUTPUT_MAX_CHARS = 2_000
 const SUMMARY_OUTPUT_TOKENS = 4_096
@@ -47,7 +48,6 @@ Rules:
 - Keep every section, even when empty.
 - Use terse bullets, not prose paragraphs.
 - Preserve exact file paths, commands, error strings, and identifiers when known.
-- Preserve any response language explicitly requested by the user in Constraints & Preferences.
 - Do not mention the summary process or that context was compacted.`
 
 type Entry = {
@@ -57,8 +57,7 @@ type Entry = {
 
 type Settings = {
   readonly auto: boolean
-  readonly prune?: boolean
-  readonly buffer?: number
+  readonly buffer: number
   readonly tokens: number
 }
 
@@ -73,9 +72,7 @@ type Dependencies = {
 type Input = {
   readonly sessionID: SessionSchema.ID
   readonly entries: readonly Entry[]
-  readonly model: Model & { readonly cost?: RunBudget.Prices }
-  /** Resolves an optional cheaper summary model (`agents.compaction.model`) only when a summary is needed. */
-  readonly summaryModel?: Effect.Effect<(Model & { readonly cost?: RunBudget.Prices }) | undefined>
+  readonly model: Model
   readonly request: LLMRequest
 }
 
@@ -83,18 +80,7 @@ export class FailedError extends Schema.TaggedErrorClass<FailedError>()("Session
   message: Schema.String,
 }) {}
 
-// The coding workload includes compact code and tool logs, whose token density can exceed four characters per token.
-const CHARS_PER_TOKEN = 3
-const estimate = (value: unknown, charactersPerToken: number) => Math.ceil(JSON.stringify(value).length / charactersPerToken)
-const estimateRequest = (request: LLMRequest, charactersPerToken: number) =>
-  estimate({ system: request.system, messages: request.messages, tools: request.tools }, charactersPerToken)
-
-export const inputLimit = (context: number, output: number, buffer?: number) =>
-  Math.max(0, buffer === undefined
-    ? Math.min(Math.floor(context * 0.9), Math.floor(context * 0.95) - output)
-    : context - Math.max(output, buffer))
-
-const outputLimit = (request: LLMRequest) => request.generation?.maxTokens ?? request.model.route.defaults.limits?.output ?? 0
+const estimate = (value: unknown) => Token.estimate(JSON.stringify(value))
 
 const truncate = (value: string) =>
   value.length <= TOOL_OUTPUT_MAX_CHARS ? value : `${value.slice(0, TOOL_OUTPUT_MAX_CHARS)}\n[truncated]`
@@ -141,18 +127,16 @@ const settings = (documents: readonly Config.Entry[]) => {
   return configured.reduce<Settings>(
     (result, current) => ({
       auto: current.auto ?? result.auto,
-      prune: current.prune ?? result.prune,
       buffer: current.buffer ?? result.buffer,
       tokens: current.keep?.tokens ?? result.tokens,
     }),
-    { auto: true, tokens: DEFAULT_KEEP_TOKENS },
+    { auto: true, buffer: DEFAULT_BUFFER, tokens: DEFAULT_KEEP_TOKENS },
   )
 }
 
 const select = (
   entries: readonly Entry[],
   tokens: number,
-  charactersPerToken: number,
 ): { readonly head: string; readonly recent: string } | undefined => {
   const conversation = entries
     .filter((entry) => entry.message.type !== "compaction")
@@ -164,9 +148,9 @@ const select = (
   let splitPrefix = ""
   let splitSuffix = ""
   for (let index = conversation.length - 1; index >= 0; index--) {
-    const next = total + Math.round(conversation[index].length / charactersPerToken)
+    const next = total + Token.estimate(conversation[index])
     if (next > tokens) {
-      const remaining = Math.max(0, tokens - total) * charactersPerToken
+      const remaining = Math.max(0, tokens - total) * 4
       if (remaining > 0) {
         splitPrefix = conversation[index].slice(0, -remaining)
         splitSuffix = conversation[index].slice(-remaining)
@@ -183,12 +167,6 @@ const select = (
   }
 }
 
-const CONTINUATION_PROMPT = [
-  "Pause the task. Write a continuation summary of the entire conversation above so the work can resume from the summary alone.",
-  "Reply with the summary text only, following this template; do not call tools.",
-  SUMMARY_TEMPLATE,
-].join("\n\n")
-
 export const buildPrompt = (input: { readonly previousSummary?: string; readonly context: readonly string[] }) =>
   [
     input.previousSummary
@@ -200,33 +178,13 @@ export const buildPrompt = (input: { readonly previousSummary?: string; readonly
 
 export const make = (dependencies: Dependencies) => {
   const config = settings(dependencies.config)
-  const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, reason: "auto" | "manual", reuseRequest = false) {
+  const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, reason: "auto" | "manual") {
     const unavailable = (message: string) =>
       reason === "manual" ? Effect.fail(new FailedError({ message })) : Effect.succeed(false)
-    const budget = yield* RunBudget.Active
-    const context = contextLimit(input.model, budget?.limits.max_context_tokens)
+    const context = input.model.route.defaults.limits?.context
     if (reason === "auto" && (context === undefined || context <= 0)) return false
-    const output = outputLimit(budget?.limitRequest(input.request) ?? input.request)
-    const explicitRetention = reason === "manual" || config.buffer !== undefined
-    const charactersPerToken = explicitRetention ? 4 : CHARS_PER_TOKEN
-    const historyBudget = explicitRetention || context === undefined || context <= 0
-      ? config.tokens
-      : Math.max(0, inputLimit(context, output, config.buffer) - estimate({
-        system: input.request.system,
-        tools: input.request.tools,
-      }, charactersPerToken))
-    // When fixed context leaves too little room for history, every step would need a new paid summary.
-    if (reason === "auto" && !explicitRetention && context !== undefined && historyBudget < context / 4) return false
-    const summaryBudget = explicitRetention ? SUMMARY_OUTPUT_TOKENS : Math.max(1, Math.floor(historyBudget / 3))
-    const summaryOutput = Math.min(output || SUMMARY_OUTPUT_TOKENS, SUMMARY_OUTPUT_TOKENS, summaryBudget)
-    // Automatic compaction keeps at most half of the history budget so later steps have room before the next summary.
-    const recentTokens = explicitRetention
-      ? config.tokens
-      : Math.min(config.tokens, Math.max(0, Math.floor(historyBudget / 2) - summaryOutput))
-    const latest = input.entries.at(-1)?.message
-    // Preserve a newly submitted request intact even when the older history needs compression.
-    const required = !explicitRetention && latest?.type === "user" ? Math.ceil(serialize(latest).length / charactersPerToken) : 0
-    let selected = select(input.entries, Math.max(recentTokens, required), charactersPerToken)
+    const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
+    let selected = select(input.entries, config.tokens)
     const previousSummary = input.entries.find((entry) => entry.message.type === "compaction")?.message
     if (!selected) return false
     if (selected.head.length === 0) {
@@ -238,33 +196,9 @@ export const make = (dependencies: Dependencies) => {
       previousSummary: previousSummary?.type === "compaction" ? previousSummary.summary : undefined,
       context: [previousSummary?.type === "compaction" ? previousSummary.recent : "", selected.head].filter(Boolean),
     })
-    const summarizer = (input.summaryModel ? yield* input.summaryModel : undefined) ?? input.model
-    const serialized = LLM.request({
-      model: summarizer,
-      messages: [Message.user(summaryPrompt)],
-      tools: [],
-      generation: { maxTokens: summaryOutput },
-    })
-    // Summarizing from the request just sent reuses its cached prefix (system, tools and history),
-    // so most input is billed at the provider's cache rate. Tool choice stays unchanged because some
-    // servers render the prompt differently without tools. The serialized request is the fallback.
-    const cached = reuseRequest && summarizer === input.model && input.request.messages.length > 0
-      ? LLM.request({
-        model: input.request.model,
-        system: input.request.system,
-        tools: input.request.tools,
-        providerOptions: input.request.providerOptions,
-        messages: [...input.request.messages, Message.user(CONTINUATION_PROMPT)],
-        generation: { maxTokens: summaryOutput },
-      })
-      : undefined
-    const fits = (request: LLMRequest) => {
-      const limit = contextLimit(request.model, budget?.limits.max_context_tokens)
-      const limited = budget?.limitRequest(request) ?? request
-      return limit === undefined || limit <= 0 || estimateRequest(limited, charactersPerToken) <= limit - outputLimit(limited)
-    }
-    const attempts = [cached, serialized].filter((request): request is LLMRequest => request !== undefined && fits(request))
-    if (attempts.length === 0) return yield* unavailable("Conversation exceeds the model's summary context limit")
+    const summaryOutput = Math.min(output || SUMMARY_OUTPUT_TOKENS, SUMMARY_OUTPUT_TOKENS)
+    if (context !== undefined && context > 0 && Token.estimate(summaryPrompt) > context - summaryOutput)
+      return yield* unavailable("Conversation exceeds the model's summary context limit")
     const messageID = SessionMessage.ID.create()
     yield* dependencies.events.publish(SessionEvent.Compaction.Started, {
       sessionID: input.sessionID,
@@ -273,33 +207,29 @@ export const make = (dependencies: Dependencies) => {
       reason,
     })
 
-    const summarizeWith = Effect.fnUntraced(function* (request: LLMRequest) {
-      const chunks: string[] = []
-      let failed = false
-      const summarize = Effect.gen(function* () {
-        const dispatched = budget?.limitRequest(request) ?? request
-        yield* Effect.sync(() => budget?.attempt(dispatched, (request.model as { cost?: RunBudget.Prices }).cost))
-        return yield* dependencies.llm.stream(dispatched).pipe(
-          Stream.runForEach((event) => Effect.sync(() => {
-            budget?.observe(event)
-            if (LLMEvent.is.providerError(event) || LLMEvent.is.toolCall(event)) failed = true
-            if (LLMEvent.is.textDelta(event)) chunks.push(event.text)
-          })),
-          Effect.tap(() => Effect.sync(() => budget?.complete())),
-          Effect.as(true),
-          Effect.catchTag("LLM.Error", (error) => (reason === "auto" ? Effect.succeed(false) : Effect.fail(error))),
-        )
-      })
-      const summarized = yield* (budget?.withProviderAttempt(summarize) ?? summarize)
-      const text = chunks.join("")
-      return summarized && !failed && text.trim() ? text : undefined
-    })
-    let summary: string | undefined
-    for (const request of attempts) {
-      summary = yield* summarizeWith(request)
-      if (summary) break
-    }
-    if (!summary) return yield* unavailable("Provider did not return a valid compaction summary")
+    const chunks: string[] = []
+    let failed = false
+    const summarized = yield* dependencies.llm
+      .stream(
+        LLM.request({
+          model: input.model,
+          messages: [Message.user(summaryPrompt)],
+          tools: [],
+          generation: { maxTokens: summaryOutput },
+        }),
+      )
+      .pipe(
+        Stream.runForEach((event) => {
+          if (LLMEvent.is.providerError(event)) failed = true
+          if (LLMEvent.is.textDelta(event)) chunks.push(event.text)
+          return Effect.void
+        }),
+        Effect.as(true),
+        Effect.catchTag("LLM.Error", (error) => (reason === "auto" ? Effect.succeed(false) : Effect.fail(error))),
+      )
+    const summary = chunks.join("")
+    if (!summarized || failed || !summary.trim())
+      return yield* unavailable("Provider did not return a valid compaction summary")
     yield* dependencies.events.publish(SessionEvent.Compaction.Ended, {
       sessionID: input.sessionID,
       messageID,
@@ -310,39 +240,29 @@ export const make = (dependencies: Dependencies) => {
     })
     return true
   })
-  const compactAuto = (input: Input, reuseRequest: boolean) =>
-    compact(input, "auto", reuseRequest).pipe(
+  const compactAfterOverflow = Effect.fn("SessionCompaction.compactAfterOverflow")((input: Input) =>
+    compact(input, "auto").pipe(
       Effect.catchTags({
         "LLM.Error": () => Effect.succeed(false),
         "SessionCompaction.FailedError": () => Effect.succeed(false),
       }),
-    )
-  // After a provider overflow the request prefix itself is too large, so only the serialized summary is tried.
-  const compactAfterOverflow = Effect.fn("SessionCompaction.compactAfterOverflow")((input: Input) => compactAuto(input, false))
+    ),
+  )
   const compactIfNeeded = Effect.fn("SessionCompaction.compactIfNeeded")(function* (input: Input) {
     if (!config.auto) return false
-    const budget = yield* RunBudget.Active
-    const context = contextLimit(input.model, budget?.limits.max_context_tokens)
+    const context = input.model.route.defaults.limits?.context
     if (context === undefined || context <= 0) return false
-    const charactersPerToken = config.buffer === undefined ? CHARS_PER_TOKEN : 4
-    if (estimateRequest(input.request, charactersPerToken) <= inputLimit(context, outputLimit(input.request), config.buffer)) return false
-    return yield* compactAuto(input, true)
+    const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
+    if (
+      estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools }) <=
+      context - Math.max(output, config.buffer)
+    )
+      return false
+    return yield* compactAfterOverflow(input)
   })
   return {
-    /** Request-local pruning of older tool results; on by default except under a launcher (Orbit), which opts in. */
-    prune: config.prune ?? !LocalPolicy.enabled,
     compact: (input: Input) => compact(input, "manual"),
     compactIfNeeded,
     compactAfterOverflow,
-    fitsContext: (request: LLMRequest, maximum?: number) => {
-      const context = contextLimit(request.model, maximum)
-      const charactersPerToken = config.buffer === undefined ? CHARS_PER_TOKEN : 4
-      return !context || estimateRequest(request, charactersPerToken) + outputLimit(request) <= context
-    },
   }
-}
-
-function contextLimit(model: Model, maximum?: number) {
-  const catalog = model.route.defaults.limits?.context
-  return maximum === undefined ? catalog : Math.min(catalog && catalog > 0 ? catalog : Infinity, maximum)
 }

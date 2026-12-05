@@ -22,9 +22,9 @@
     throw 'Windows tar.exe is required. Use a complete manual download if it is unavailable.'
   }
 
-  $label = 'phins-0.2.0-local-windows-x64'
-  $archiveSha256 = 'b5c888e553825b0765fa3f3a222cf80750082ac2c5d4f254e6d3525df13c05e6'
-  $binarySha256 = 'c1e364aea0ceeefe63f16b548caac9390e937eeef808ed57f5df46ccae8f226c'
+  $label = 'phins-0.1.2-local-windows-x64'
+  $archiveSha256 = '09416da249be66f8eaa65d3941205ddea00407a367f8fa32e393849c715a47ef'
+  $binarySha256 = 'c457f50aa7b7be2e460aee4cc56c5aaf09fa3db124aaab80162affb0e5e3bf50'
   $base = Join-Path $env:LOCALAPPDATA 'PHINsAgent'
   $bin = Join-Path $base 'bin'
   $bundle = Join-Path $base $label
@@ -63,8 +63,8 @@
     New-Item -ItemType Directory -Path $stage | Out-Null
     try {
       $archive = Join-Path $stage 'release.zip'
-      Write-Host 'Downloading PHINs Agent 0.2.0 for windows-x64...'
-      Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/phins-group/phins-agent-cli/releases/download/v0.2.0/$label.zip" -OutFile $archive -TimeoutSec 300
+      Write-Host 'Downloading PHINs Agent 0.1.2 for windows-x64...'
+      Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/phins-group/phins-agent-cli/releases/download/v0.1.2/$label.zip" -OutFile $archive -TimeoutSec 300
       if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $archiveSha256) {
         throw 'Archive checksum mismatch; nothing installed.'
       }

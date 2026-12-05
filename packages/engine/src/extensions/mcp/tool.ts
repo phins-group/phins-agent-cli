@@ -39,7 +39,6 @@ export function make(input: {
   permission: PermissionPolicy.Interface
   timeout: number
   active: () => boolean
-  localProcess?: false
 }) {
   if (input.definition.execution?.taskSupport === "required")
     throw new Error("Task-based MCP tools are not supported")
@@ -56,7 +55,8 @@ export function make(input: {
       (args) => validate(args).valid || "Invalid MCP tool arguments",
     ),
   )
-  const tool = Tool.make({
+  return Tool.withOriginPermission(
+    Tool.make({
       description: input.definition.description ?? "",
       input: codec,
       inputJsonSchema: input.definition.inputSchema,
@@ -142,10 +142,8 @@ export function make(input: {
           })
         return content
       },
-    })
-  // In a job the permission check reaches the job grant, which allows only MCP tools the job was started with.
-  const granted = Tool.withJobPermission(tool, { grantedOnly: true })
-  return input.localProcess === false ? granted : Tool.withOriginPermission(granted)
+    }),
+  )
 }
 
 export * as McpTool from "./tool"

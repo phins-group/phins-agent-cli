@@ -154,15 +154,6 @@ export const { use: useAgentClient, provider: AgentClientProvider } = createStat
         return sdk
       },
       directory: props.directory,
-      /** Native management calls retain the registered client's auth, generation and lease. */
-      request: async (route: string, init?: RequestInit) => {
-        if (!route.startsWith("/api/")) throw new Error("Expected a local API path")
-        const headers = new Headers(props.headers)
-        if (init?.body !== undefined) headers.set("content-type", "application/json")
-        if (props.directory) headers.set("x-phins-directory", encodeURIComponent(props.directory))
-        return (props.fetch ?? fetch)(new Request(new URL(route, props.url), { ...init, headers,
-          signal: init?.signal ?? abort.signal }))
-      },
       event: emitter,
       fetch: props.fetch ?? fetch,
       url: props.url,

@@ -13,7 +13,6 @@ import { SessionMessage } from "../../src/sessions/messages/service"
 import { ApplicationTools } from "../../src/tools/application"
 import { ToolRegistry } from "../../src/tools/registry"
 import { ToolOutputStore } from "../../src/tools/output-store"
-import { JobContext } from "../../src/jobs/context"
 import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import fs from "node:fs/promises"
@@ -99,7 +98,7 @@ async function fixture() {
 
 async function boot(
   directory: string,
-  documents: (ConfigMCP.Info | Config.Document)[],
+  documents: ConfigMCP.Info[],
   assert: PermissionPolicy.Interface["assert"] = () => Effect.void,
   signal?: AbortSignal,
 ) {
@@ -122,7 +121,7 @@ async function boot(
             Effect.succeed(
               documents.map(
                 (mcp) =>
-                  mcp instanceof Config.Document ? mcp : new Config.Document({
+                  new Config.Document({
                     type: "document",
                     info: new Config.Info({ mcp }),
                   }),
@@ -162,114 +161,6 @@ const catalog = (registry: ToolRegistry.Interface) =>
   Effect.runPromise(registry.materialize())
 const names = async (registry: ToolRegistry.Interface) =>
   (await catalog(registry)).definitions.map((item) => item.name)
-
-const explicitRemote = (url: string, headers?: Record<string, string>) =>
-  new Config.Document({ type: "document", source: "explicit", info: new Config.Info({
-    mcp: new ConfigMCP.Info({ remote_enabled: true, servers: {
-      remote: new ConfigMCP.Remote({ type: "remote", url, headers, allowed_tools: ["echo"], timeout: 2_000 }),
-    } }),
-  }) })
-
-describe("Explicit Remote MCP", () => {
-  test("binds remote tools to the approved catalog and closes its HTTP session", async () => {
-    const f = await fixture()
-    let started = 0, closed = 0, called = 0
-    let expire = false, oversized = false
-    const approvals: string[] = []
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-      expect(new URL(request.url).pathname).toBe("/mcp")
-      expect(request.headers.get("authorization")).toBe("Bearer local-test-only")
-      if (request.method === "GET") return new Response(null, { status: 405 })
-      if (request.method === "DELETE") {
-        closed++
-        return new Response(null, { status: 204 })
-      }
-      const body = await request.json()
-      const reply = (result: object, headers?: HeadersInit) => Response.json({ jsonrpc: "2.0", id: body.id, result }, { headers })
-      if (body.method === "initialize") {
-        expect(body.params.capabilities).toEqual({})
-        return reply({ protocolVersion: body.params.protocolVersion, capabilities: { tools: {} },
-          serverInfo: { name: "fixture", version: "1" } }, { "mcp-session-id": String(++started) })
-      }
-      expect(request.headers.get("mcp-session-id")).toBe(String(started))
-      if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
-      if (body.method === "tools/list") return reply({ tools: [tool("echo"), tool("hidden")] })
-      if (body.method === "tools/call") {
-        called++
-        expect(body.params.name).toBe("echo")
-        if (expire) return new Response(null, { status: 404 })
-        if (oversized) return reply({ content: [{ type: "text", text: "x".repeat(4 * 1024 * 1024) }] })
-        return reply({ content: [{ type: "text", text: "REMOTE_OK" }] })
-      }
-      return new Response(null, { status: 400 })
-    } })
-    let close: (() => Promise<void>) | undefined
-    try {
-      const service = await boot(f.dir.path, [explicitRemote(new URL("/mcp", server.url).href,
-        { Authorization: "Bearer local-test-only" })], input => Effect.sync(() => { approvals.push(input.action) }))
-      close = service.close
-      const materialized = await catalog(service.registry)
-      expect(materialized.definitions.map(tool => tool.name)).toEqual(["remote_echo"])
-      expect(materialized.originAware?.("remote_echo")).toBe(false)
-      const result = await Effect.runPromise(materialized.settle(call("remote_echo")))
-      expect(JSON.stringify(result.result)).toContain("REMOTE_OK")
-      expect(approvals).toEqual(["remote_echo"])
-      expect(called).toBe(1)
-      await Effect.runPromise(service.mcp.setEnabled("remote", false))
-      expect(closed).toBe(1)
-      expect(await names(service.registry)).toEqual([])
-      expect((await Effect.runPromise(materialized.settle(call("remote_echo")))).result.type).toBe("error")
-      await Effect.runPromise(service.mcp.setEnabled("remote", true))
-      expect(started).toBe(2)
-      const current = await catalog(service.registry)
-      oversized = true
-      expect((await Effect.runPromise(current.settle(call("remote_echo")))).result.type).toBe("error")
-      expire = true
-      expect((await Effect.runPromise(current.settle(call("remote_echo")))).result.type).toBe("error")
-      await Effect.runPromise(service.mcp.refresh())
-      expect(await names(service.registry)).toEqual([])
-      expect(await Effect.runPromise(service.mcp.status())).toEqual({ remote: { status: "disconnected" } })
-      expect(called).toBe(3)
-    } finally {
-      await close?.()
-      server.stop(true)
-      await f.dir[Symbol.asyncDispose]()
-    }
-  })
-
-  test("ignores project opt-in and refuses redirects before sending credentials to another endpoint", async () => {
-    const f = await fixture()
-    let ingress = 0, redirected = 0
-    const sink = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
-      redirected++
-      return new Response()
-    } })
-    const source = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
-      ingress++
-      return Response.redirect(sink.url, 307)
-    } })
-    const config = explicitRemote(source.url.href, { Authorization: "Bearer local-not-forwarded" })
-    let close: (() => Promise<void>) | undefined
-    try {
-      const untrusted = await boot(f.dir.path, [config.info.mcp!])
-      close = untrusted.close
-      expect(await Effect.runPromise(untrusted.mcp.status())).toMatchObject({ remote: { status: "unsupported" } })
-      expect(ingress).toBe(0)
-      await close()
-      const trusted = await boot(f.dir.path, [config])
-      close = trusted.close
-      expect(await Effect.runPromise(trusted.mcp.status())).toMatchObject({ remote: { status: "failed" } })
-      expect(ingress).toBe(1)
-      expect(redirected).toBe(0)
-      expect(await names(trusted.registry)).toEqual([])
-    } finally {
-      await close?.()
-      source.stop(true)
-      sink.stop(true)
-      await f.dir[Symbol.asyncDispose]()
-    }
-  })
-})
 
 describe("Location-owned local MCP", () => {
   test("explicit toggles close the owned child, fence old tools and reconnect once", async () => {
@@ -428,7 +319,7 @@ describe("Location-owned local MCP", () => {
         "error",
         "hold",
       ])
-      expect(await Effect.runPromise(service.mcp.status())).toMatchObject({
+      expect(await Effect.runPromise(service.mcp.status())).toEqual({
         local: { status: "connected" },
       })
     } finally {
@@ -459,7 +350,7 @@ describe("Location-owned local MCP", () => {
         "local_echo",
       ])
       expect(await Effect.runPromise(service.mcp.status())).toEqual({
-        local: { status: "connected", tools: ["local_notes", "local_echo"] },
+        local: { status: "connected" },
       })
       const materialized = await catalog(service.registry)
       const result = await Effect.runPromise(
@@ -745,58 +636,6 @@ describe("Location-owned local MCP", () => {
         local: { status: "disconnected" },
       })
       expect(calls(await f.records("local"))).toHaveLength(2)
-    } finally {
-      await close?.()
-      await f.dir[Symbol.asyncDispose]()
-    }
-  }, 10_000)
-
-  test("resolves {env:NAME} references from the host and never starts a server missing one", async () => {
-    const f = await fixture()
-    let close: (() => Promise<void>) | undefined
-    process.env.PHINS_TEST_MCP_TOKEN = "token-from-host-env"
-    try {
-      const base = await f.create("local", [tool("env")])
-      const missing = await f.create("missing", [tool("env")])
-      const service = await boot(f.dir.path, [new ConfigMCP.Info({ servers: {
-        local: new ConfigMCP.Local({ ...base, environment: { FIXTURE_ENV: "Bearer {env:PHINS_TEST_MCP_TOKEN}" } }),
-        missing: new ConfigMCP.Local({ ...missing, environment: { FIXTURE_ENV: "{env:PHINS_TEST_MCP_ABSENT}" } }),
-      } })])
-      close = service.close
-      expect(await Effect.runPromise(service.mcp.status())).toEqual({
-        local: { status: "connected", tools: ["local_env"] },
-        missing: { status: "failed", error: "Missing environment variable: PHINS_TEST_MCP_ABSENT" },
-      })
-      expect(await f.records("missing")).toEqual([])
-      const result = await Effect.runPromise((await catalog(service.registry)).settle(call("local_env")))
-      expect(JSON.stringify(result)).toContain("Bearer token-from-host-env")
-      // The server receives only the referenced variables, not the rest of the host environment.
-      expect(JSON.stringify(result)).not.toContain("PHINS_TEST_MCP_TOKEN")
-    } finally {
-      delete process.env.PHINS_TEST_MCP_TOKEN
-      await close?.()
-      await f.dir[Symbol.asyncDispose]()
-    }
-  }, 10_000)
-
-  test("MCP tools are granted-only in jobs", async () => {
-    const f = await fixture()
-    let close: (() => Promise<void>) | undefined
-    try {
-      const service = await boot(f.dir.path, [new ConfigMCP.Info({ servers: {
-        local: await f.create("local", [tool("echo"), tool("notes")]) } })])
-      close = service.close
-      const materialized = await catalog(service.registry)
-      const job = (mcpTools?: string[]) => ({ grant: { enforcement: { adapter: "process" } }, ...(mcpTools ? { mcpTools } : {}) }) as unknown as JobContext.Active
-      expect(materialized.jobAware?.("local_echo")).toBe(true)
-      expect(materialized.grantedOnly?.("local_echo")).toBe(true)
-      expect(JobContext.allowsTool(job(), materialized, "local_echo")).toBe(false)
-      expect(JobContext.allowsTool(job(["local_echo"]), materialized, "local_echo")).toBe(true)
-      expect(JobContext.allowsTool(job(["local_echo"]), materialized, "local_notes")).toBe(false)
-      // The file-tools adapter (no subprocess tools) still runs MCP tools the job was granted, and only those.
-      const files = (mcpTools: string[]) => ({ grant: { enforcement: { adapter: "file-tools-v1" } }, mcpTools }) as unknown as JobContext.Active
-      expect(JobContext.allowsTool(files(["local_echo"]), materialized, "local_echo")).toBe(true)
-      expect(JobContext.allowsTool(files(["local_echo"]), materialized, "local_notes")).toBe(false)
     } finally {
       await close?.()
       await f.dir[Symbol.asyncDispose]()

@@ -40,12 +40,6 @@ test("receipt migration preserves file-backed history and pending work across re
     ).json()
     expect(evidence.pendingBefore).toEqual([
       "20261009151628_session_command_receipt",
-      "20261020000100_permission_profiles",
-      "20261020000200_job_grants",
-      "20261020000300_job_execution",
-      "20261023000100_job_artifacts",
-      "20261201000000_session_input_target_run",
-      "20261204000000_routines",
     ])
     expect(evidence.pendingAfter).toEqual([])
     expect(evidence.networkAttempts).toBe(0)

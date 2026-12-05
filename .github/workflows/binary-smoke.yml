@@ -6,7 +6,7 @@ on:
       release_tag:
         description: Release tag containing the candidate assets
         required: true
-        default: v0.2.0
+        default: v0.1.2
       runner:
         description: Windows runner (ARM64 is an unqualified compatibility probe)
         type: choice
@@ -74,3 +74,18 @@ jobs:
           $binary = Join-Path $env:RUNNER_TEMP "phins-release/$env:PHINS_BINARY_LABEL/phins.exe"
           python scripts/smoke-binary.py "$binary"
           if ($LASTEXITCODE -ne 0) { throw "Windows startup smoke failed" }
+      - name: Reproduce bundled demo without installing packages
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP "phins-release/$env:PHINS_BINARY_LABEL"
+          Set-Location $bundle
+          node --version
+          git --version
+          node scripts/demo.mjs prepare
+          if ($LASTEXITCODE -ne 0) { throw "Demo preparation failed" }
+          $tests = node scripts/demo.mjs test 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $tests
+          if ($code -ne 1 -or $tests -notmatch "# tests 27" -or $tests -notmatch "# pass 22" -or $tests -notmatch "# fail 5") { throw "Expected historical baseline was not reproduced" }
+          $global:LASTEXITCODE = 0

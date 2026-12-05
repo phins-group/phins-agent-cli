@@ -62,9 +62,6 @@ type Config<
 type Runtime = {
   readonly parallel: boolean
   readonly originAware?: boolean
-  readonly jobAware?: boolean
-  /** Job-aware only when the job's start names the tool (external MCP tools). */
-  readonly grantedOnly?: boolean
   readonly permission?: string
   readonly definition: (name: string) => ToolDefinition
   readonly settle: (
@@ -100,10 +97,7 @@ export function make<
         Effect.mapError(
           (error) =>
             new ToolFailure({
-              // Raw text input means the model's arguments were not valid JSON (see ToolStream).
-              message: typeof call.input === "string"
-                ? "Tool arguments were not valid JSON. Send the call again with one valid JSON object; split very large content into smaller calls."
-                : `Invalid tool input: ${error.message}`,
+              message: `Invalid tool input: ${error.message}`,
             }),
         ),
         Effect.flatMap((input) =>
@@ -182,17 +176,6 @@ export const withOriginPermission = <
 
 export const originAware = (tool: AnyTool) =>
   runtimeOf(tool).originAware === true
-
-/** Internal declaration for leaves that enforce a job grant before every effect. */
-export const withJobPermission = <Input extends SchemaType<any>, Output extends SchemaType<any>>(
-  tool: Definition<Input, Output>, options?: { readonly grantedOnly: true },
-) => {
-  const decorated = Object.freeze({}) as Definition<Input, Output>
-  runtimes.set(decorated, { ...runtimeOf(tool), jobAware: true, ...(options?.grantedOnly ? { grantedOnly: true } : {}) })
-  return decorated
-}
-export const jobAware = (tool: AnyTool) => runtimeOf(tool).jobAware === true
-export const grantedOnly = (tool: AnyTool) => runtimeOf(tool).grantedOnly === true
 
 export const permission = (tool: AnyTool, name: string) =>
   runtimeOf(tool).permission ?? name

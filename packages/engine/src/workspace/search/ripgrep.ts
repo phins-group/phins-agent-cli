@@ -74,10 +74,6 @@ export interface GrepInput {
   readonly include?: string
   readonly limit: number
   readonly signal?: AbortSignal
-  /** Trusted caller supplies already-authorized bytes; no filesystem search occurs. */
-  readonly content?: Uint8Array
-  /** A trusted utility path is required for byte-only searches; no auto-install. */
-  readonly program?: string
 }
 
 export interface Interface {
@@ -107,17 +103,11 @@ export const layer = Layer.effect(
       readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
       readonly pattern?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
-      readonly content?: Uint8Array
-      readonly program?: string
     }) => {
       const program = Effect.scoped(
         Effect.gen(function* () {
-          if (input.content !== undefined && !input.program) return yield* failure("Byte search requires a trusted ripgrep executable")
           const handle = yield* process.spawn(
-            ChildProcess.make(input.program ?? (yield* binary.filepath), input.args, { cwd: input.cwd,
-              extendEnv: input.content === undefined,
-              ...(input.content === undefined ? {} : { env: { LANG: "C.UTF-8", NO_COLOR: "1" } }),
-              stdin: input.content === undefined ? "ignore" : Stream.make(input.content) }),
+            ChildProcess.make(yield* binary.filepath, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
           )
           const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
             Effect.map((output) => output.buffer.toString("utf8")),
@@ -233,11 +223,11 @@ export const layer = Layer.effect(
             "--json",
             "--hidden",
             "--no-messages",
-            ...(input.content !== undefined ? ["--no-ignore"] : input.include ? [`--glob=${input.include}`] : []),
+            ...(input.include ? [`--glob=${input.include}`] : []),
             "--glob=!**/.git/**",
             "--",
             input.pattern,
-            input.content !== undefined ? "-" : input.file ?? ".",
+            input.file ?? ".",
           ],
           parse: (line) =>
             (Buffer.byteLength(line, "utf8") > MAX_RECORD_BYTES

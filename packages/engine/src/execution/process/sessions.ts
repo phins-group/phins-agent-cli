@@ -1,17 +1,16 @@
 export * as ProcessSessions from "./sessions"
 
 import spawn from "cross-spawn"
+import type { ChildProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { StringDecoder } from "node:string_decoder"
 import { Context, Effect, Layer, Schema } from "effect"
 import { ProcessSandbox } from "../sandbox"
-import * as LocalPolicy from "../../security/launcher-policy"
 
 const OUTPUT_LIMIT = 256 * 1024 // UTF-16 code units; at most 1 MiB UTF-8.
 const ACTIVE_LIMIT = 16
 const EXITED_LIMIT = 32
 export const MAX_TIMEOUT = 10 * 60 * 1000
-export const ptyEnabled = !LocalPolicy.enabled && ProcessSandbox.enabled && process.env.PHINS_PROCESS_SESSION_PTY === "1"
 
 export class Error extends Schema.TaggedErrorClass<Error>()("ProcessSessionError", { message: Schema.String }) {}
 export const Snapshot = Schema.Struct({
@@ -31,11 +30,10 @@ export const Followup = Schema.Struct({
   data: Schema.optional(Schema.String),
 })
 export type Followup = typeof Followup.Type
-type Start = ProcessSandbox.Command & { readonly timeout?: number; readonly tty?: boolean }
+type Start = ProcessSandbox.Command & { readonly timeout?: number }
 type Entry = {
   owner: string
-  pid: number | undefined
-  write: (data: string) => Promise<void>
+  process: ChildProcess
   status: Snapshot["status"]
   output: string
   cursor: number
@@ -62,7 +60,8 @@ export const make = Effect.gen(function* () {
   }
   const kill = (entry: Entry, name: NodeJS.Signals) => {
     try {
-      if (entry.pid) process.kill(-entry.pid, name)
+      if (process.platform !== "win32" && entry.process.pid) process.kill(-entry.process.pid, name)
+      else entry.process.kill(name)
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ESRCH") throw cause
     }
@@ -108,21 +107,13 @@ export const make = Effect.gen(function* () {
         return yield* new Error({
           message: `Active process limit (${ACTIVE_LIMIT}) reached`,
         })
-      if (input.tty && !ptyEnabled)
-        return yield* new Error({ message: "PTY process sessions require launcher opt-in and a sandbox" })
       reservations++
       return yield* Effect.gen(function* () {
         const command = yield* ProcessSandbox.prepare(input)
-        const terminal = input.tty ? yield* Effect.promise(() => import("../terminal/native")) : undefined
         return yield* Effect.try({
           try: () => {
             const id = `proc_${boot}_${randomUUID()}`
-            const pty = terminal?.spawn(command.command, [...command.args], {
-              cwd: command.cwd,
-              name: "xterm-256color",
-              env: { ...LocalPolicy.childEnvironment(command.env), TERM: "xterm-256color" },
-            })
-            const child = pty ? undefined : spawn(command.command, [...command.args], {
+            const child = spawn(command.command, [...command.args], {
               cwd: command.cwd,
               env: command.env,
               detached: process.platform !== "win32",
@@ -134,17 +125,7 @@ export const make = Effect.gen(function* () {
             })
             const entry: Entry = {
               owner,
-              pid: pty?.pid ?? child?.pid,
-              write: async (data) => {
-                if (pty) {
-                  pty.write(data)
-                  return
-                }
-                const stdin = child?.stdin
-                if (!stdin?.writable) throw new globalThis.Error("Process stdin is closed")
-                await new Promise<void>((resolve, reject) =>
-                  stdin.write(data, (error) => error ? reject(error) : resolve()))
-              },
+              process: child,
               status: "running",
               output: "",
               cursor: 0,
@@ -159,11 +140,19 @@ export const make = Effect.gen(function* () {
               entry.output = (entry.output + text).slice(-OUTPUT_LIMIT)
               signal(entry)
             }
-            const close = (code: number | null) => {
+            for (const source of [child.stdout, child.stderr]) {
+              const decoder = new StringDecoder("utf8")
+              source?.on("data", (chunk: Buffer) => append(decoder.write(chunk)))
+              source?.on("end", () => append(decoder.end()))
+            }
+            // EPIPE is expected when an interactive child closes stdin first.
+            child.stdin?.on("error", () => {})
+            child.on("error", (cause) => append(`Process error: ${cause.message}\n`))
+            child.once("close", (code) => {
               entry.closed = true
               // A shell can leave background descendants with redirected stdio.
               // They still belong to this execution, even after its leader exits.
-              kill(entry, "SIGKILL")
+              if (process.platform !== "win32") kill(entry, "SIGKILL")
               clearTimeout(entry.timer)
               if (entry.killTimer) clearTimeout(entry.killTimer)
               if (entry.status === "running") entry.status = "exited"
@@ -172,25 +161,7 @@ export const make = Effect.gen(function* () {
               finish()
               const exited = [...entries].filter(([, value]) => value.closed)
               for (const [old] of exited.slice(0, Math.max(0, exited.length - EXITED_LIMIT))) entries.delete(old)
-            }
-            if (pty) {
-              const output = pty.onData(append)
-              const exit = pty.onExit(({ exitCode }) => {
-                output.dispose()
-                exit.dispose()
-                close(exitCode)
-              })
-            } else if (child) {
-              for (const source of [child.stdout, child.stderr]) {
-                const decoder = new StringDecoder("utf8")
-                source?.on("data", (chunk: Buffer) => append(decoder.write(chunk)))
-                source?.on("end", () => append(decoder.end()))
-              }
-              // EPIPE is expected when an interactive child closes stdin first.
-              child.stdin?.on("error", () => {})
-              child.on("error", (cause) => append(`Process error: ${cause.message}\n`))
-              child.once("close", close)
-            }
+            })
             entries.set(id, entry)
             return id
           },
@@ -227,14 +198,17 @@ export const make = Effect.gen(function* () {
           message: "Invalid process output cursor or wait interval",
         })
       if (input.action === "write") {
-        if (entry.status !== "running")
+        if (entry.status !== "running" || !entry.process.stdin?.writable)
           return yield* new Error({ message: "Process stdin is closed" })
         if (input.data === undefined || Buffer.byteLength(input.data) > 65536)
           return yield* new Error({
             message: "Process input must be present and at most 64 KiB",
           })
         yield* Effect.tryPromise({
-          try: () => entry.write(input.data!),
+          try: () =>
+            new Promise<void>((resolve, reject) =>
+              entry.process.stdin!.write(input.data!, (error) => (error ? reject(error) : resolve())),
+            ),
           catch: (cause) => new Error({ message: String(cause) }),
         })
       }

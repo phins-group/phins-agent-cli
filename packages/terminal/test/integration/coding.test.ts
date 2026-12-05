@@ -30,8 +30,8 @@ type RequestBody = {
   tools: { function: { name: string } }[]
 }
 type Step = { name: string; input: object; check?: (result: string) => void }
-async function until<T>(read: () => Promise<T | undefined>, timeout = 15_000) {
-  const deadline = Date.now() + timeout
+async function until<T>(read: () => Promise<T | undefined>) {
+  const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
     const value = await read()
     if (value !== undefined) return value
@@ -59,7 +59,6 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
         PHINS_DB: path.join(home, "runtime.db"), PHINS_CHANNEL: "local",
         PHINS_DISABLE_MODELS_FETCH: "true",
         PHINS_CODING_WORKFLOW: "1", PHINS_ALLOWED_COMMANDS: JSON.stringify([testCommand]), PHINS_DISABLE_AUTOUPDATE: "true",
-        ...(process.env.PHINS_FIXTURE_WORKFLOW_V2 === "1" ? { PHINS_CODING_WORKFLOW_V2: "1" } : {}),
         ...(process.env.PHINS_TEST_OS_SANDBOX === "1" ? { PHINS_SAFE_MODE: "1", PHINS_PROTECTED_PATHS: '["test"]' } : {}),
         PHINS_REDUCED_MOTION: "true", PHINS_MODELS_PATH: path.join(home, "models.json"),
         NEBIUS_API_KEY: fixtureKey,
@@ -72,8 +71,7 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
           check: (value) => expect(value).toContain("Read the relevant source") },
         { name: "todowrite", input: plan("in_progress") },
         { name: "glob", input: { pattern: "**/*.mjs" },
-          // Glob lists native absolute paths.
-          check: (value) => expect(value).toContain(path.join("src", "add.mjs")) },
+          check: (value) => expect(value).toContain("src/add.mjs") },
         { name: "grep", input: { pattern: "a - b", include: "*.mjs" },
           check: (value) => expect(value).toContain("a - b") },
         { name: "read", input: { path: "src/add.mjs" },
@@ -84,14 +82,7 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
             expect(value).not.toContain("EXTERNAL_FIXTURE_MUST_NOT_BE_READ")
           } },
         { name: "bash", input: { command: testCommand, timeout: 10_000 },
-          check: (value) => {
-            expect(value).toContain("Command exited with code 1")
-            expect(value).toContain("# fail 2")
-            expect(value).toContain("not ok 1 - positive integers")
-            expect(value).toContain("expected: 5")
-            expect(value).toContain("actual: -1")
-            expect(value).not.toContain("node:internal/test_runner")
-          } },
+          check: (value) => expect(value).toContain("Command exited with code 1") },
         // An untrusted tool request cannot turn this test-file deny into allow.
         { name: "edit", input: { path: "test/add.test.mjs", oldString: "5))", newString: "-1))" },
           check: (value) => expect(value).toContain("Unable to edit") },
@@ -198,7 +189,6 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
         }
         await writeFile(path.join(home, "private-nebius.json"), JSON.stringify({
           ...nebius, snapshots: false,
-          default_agent: "build",
           agents: { build: { system: workflow } },
           run_budget: { max_turns: 16, max_tokens: 100_000, max_duration_ms: 30_000 },
           permissions: [
@@ -252,8 +242,7 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
           expect(await tui.exited).toBe(0)
         } else {
           const ask = spawn(["ask", "Fix addition and verify the tests", "--project", project, "--format", "json"])
-          // A whole coding task (tool calls, test runs, verification); slower on Windows runners.
-          await until(async () => ask.child.exitCode === null ? undefined : true, 60_000)
+          await until(async () => ask.child.exitCode === null ? undefined : true)
           const stdout = await ask.stdout
           const stderr = await ask.stderr
           expect(providerErrors).toEqual([])
@@ -277,10 +266,6 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
               expect(receipt?.verdict).toBe("failed")
               expect(receipt?.subject_snapshot).toMatch(/^[a-f0-9]{40,64}$/)
               expect(JSON.parse(receipt!.checks)[0]).toMatchObject({ status: "failed", exitCode: 1 })
-              const run = db.query<{ data: string }, []>(
-                "SELECT data FROM event WHERE type = 'session.next.run.settled.1' ORDER BY seq DESC LIMIT 1",
-              ).get()
-              expect(JSON.parse(run!.data).outcome).toMatchObject({ type: "terminal-failure", error: { code: "checks-failed" } })
             } finally { db.close() }
             return
           }
@@ -291,7 +276,7 @@ for (const mode of ["cli", "tui", "provider-error", "verifier-failure", "missing
             expect(calls).toHaveLength(1)
             return
           }
-          expect(await ask.child.exited, `${stderr}\n${stdout}`).toBe(0)
+          expect(await ask.child.exited, stderr).toBe(0)
           const result = JSON.parse(stdout)
           expect(result).toMatchObject({ status: "completed", text: summary, evidence: {
             edits: 2, changedFiles: ["src/add.mjs"], correctionAttempts: 1, verification: "unverified",

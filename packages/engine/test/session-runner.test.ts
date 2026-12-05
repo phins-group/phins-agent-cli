@@ -38,7 +38,6 @@ import { SessionRunState } from "../src/sessions/run/state"
 import { SessionExecution } from "../src/sessions/run/execution"
 import { SessionRunCoordinator } from "../src/sessions/run/coordinator"
 import { SessionRunner } from "../src/sessions/run/loop"
-import * as RunBudget from "../src/sessions/run/budget"
 import * as SessionRunnerLLM from "../src/sessions/run/inference"
 import { SessionRunnerModel } from "../src/sessions/run/model"
 import { ToolRegistry } from "../src/tools/registry"
@@ -1086,7 +1085,6 @@ describe("SessionRunnerLLM", () => {
       expect(events[2]?.data).toMatchObject({
         runID,
         outcome: { type: "idle" },
-        telemetry: { modelCalls: 2, editFailures: 0, compactions: 0 },
       })
       expect(yield* store.runState(sessionID)).toMatchObject({
         runID,
@@ -1140,43 +1138,12 @@ describe("SessionRunnerLLM", () => {
       expect(events.at(-1)?.data).toMatchObject({
         outcome: {
           type: "terminal-failure",
-          error: { type: "unknown", code: "provider-error", message: "attempt three" },
+          error: { type: "unknown", message: "attempt three" },
         },
       })
       expect(yield* store.runState(sessionID)).toMatchObject({
         status: "terminal-failure",
-        error: { type: "unknown", code: "provider-error", message: "attempt three" },
-      })
-    }),
-  )
-
-  for (const v2 of [false, true]) it.effect(`persists the token limit as a run failure code before inference (${v2 ? "v2" : "legacy"})`, () =>
-    Effect.gen(function* () {
-      yield* setup
-      requests.length = 0
-      const session = yield* SessionManager.Service
-      yield* session.prompt({
-        sessionID,
-        prompt: Prompt.make({ text: "A request larger than the test token budget" }),
-        resume: false,
-      })
-      const exit = yield* session.resume(sessionID).pipe(
-        Effect.provideService(RunBudget.Active, RunBudget.createRunBudget(v2 ? { max_context_tokens: 1 } : { max_tokens: 1 })),
-        Effect.exit,
-      )
-
-      expect(Exit.isFailure(exit)).toBe(true)
-      expect(requests).toHaveLength(0)
-      expect((yield* durableRunEvents(sessionID)).at(-1)?.data).toMatchObject({
-        outcome: { type: "terminal-failure", error: {
-          code: "token-limit",
-          message: "Agent stopped: tokens budget reached. Review the result before explicitly continuing.",
-        } },
-        telemetry: { modelCalls: 0, inputTokensCumulative: 0, maxContextTokens: 0, editFailures: 0, compactions: 0 },
-      })
-      expect(yield* (yield* SessionStore.Service).runState(sessionID)).toMatchObject({
-        status: "terminal-failure",
-        error: { code: "token-limit" },
+        error: { type: "unknown", message: "attempt three" },
       })
     }),
   )
@@ -1224,61 +1191,6 @@ describe("SessionRunnerLLM", () => {
       expect(messages).toHaveLength(3)
       expect(messages.every((message) => Buffer.byteLength(message, "utf8") <= 16 * 1024)).toBe(true)
       expect(messages.every((message) => message.endsWith("…[truncated]"))).toBe(true)
-    }),
-  )
-
-  it.effect("admits targeted steering once and promotes it only in the active run", () =>
-    Effect.gen(function* () {
-      yield* setup
-      requests.length = 0
-      const { db } = yield* Database.Service
-      const session = yield* SessionManager.Service
-      const store = yield* SessionStore.Service
-      const runner = yield* SessionRunner.Service
-      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Start work" }), resume: false })
-      response = fragmentFixture("text", "guidance", ["Working"]).completeEvents
-      streamGate = yield* Deferred.make<void>()
-      streamStarted = yield* Deferred.make<void>()
-      const fiber = yield* runner.run({ sessionID, force: true }).pipe(Effect.forkChild)
-      yield* Deferred.await(streamStarted)
-      const run = yield* store.runState(sessionID)
-      if (!run) return yield* Effect.die("Expected the foreground run")
-      const id = SessionMessage.ID.make("msg_targeted_steer")
-      const input = { sessionID, id, prompt: Prompt.make({ text: "Keep the public API" }), targetRunID: run.runID }
-      const first = yield* session.prompt(input)
-      expect((yield* session.prompt(input)).admittedSeq).toBe(first.admittedSeq)
-      expect(first.promotedSeq).toBeUndefined()
-      const wrong = yield* session.prompt({ ...input, id: SessionMessage.ID.make("msg_wrong_target"),
-        targetRunID: SessionRunState.ID.create() }).pipe(Effect.flip)
-      expect(wrong).toBeInstanceOf(SessionManager.PromptConflictError)
-      yield* Deferred.succeed(streamGate, undefined)
-      yield* Fiber.join(fiber)
-      expect(requests).toHaveLength(2)
-      expect(userTexts(requests[1]!)).toEqual(["Start work", "Keep the public API"])
-      expect((yield* SessionInput.find(db, id))?.promotedSeq).toBeDefined()
-      expect((yield* session.prompt(input)).admittedSeq).toBe(first.admittedSeq)
-    }),
-  )
-
-  it.effect("leaves unapplied steering attached to its settled run", () =>
-    Effect.gen(function* () {
-      yield* setup
-      requests.length = 0
-      const { db } = yield* Database.Service
-      const events = yield* EventBus.Service
-      const session = yield* SessionManager.Service
-      const previous = SessionRunState.ID.create()
-      const timestamp = yield* DateTime.now
-      yield* events.publish(SessionEvent.Run.Started, { sessionID, runID: previous, timestamp })
-      const id = SessionMessage.ID.make("msg_unapplied_steer")
-      yield* session.prompt({ sessionID, id, prompt: Prompt.make({ text: "Do not send later" }), targetRunID: previous })
-      yield* events.publish(SessionEvent.Run.Settled, { sessionID, runID: previous, timestamp, outcome: { type: "idle" } })
-      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "New request" }), resume: false })
-      response = fragmentFixture("text", "new-request", ["New result"]).completeEvents
-      yield* session.resume(sessionID)
-      expect(requests).toHaveLength(1)
-      expect(userTexts(requests[0]!)).toEqual(["New request"])
-      expect((yield* SessionInput.find(db, id))?.promotedSeq).toBeUndefined()
     }),
   )
 
@@ -1654,7 +1566,6 @@ describe("SessionRunnerLLM", () => {
 
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
-      expect(JSON.stringify(requests[0]?.system)).not.toContain("Background job runtime constraints")
       expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["echo", "defect"])
       expect(
         requests[0]?.messages.map((message) => ({
@@ -2221,7 +2132,7 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  for (const v2 of [false, true]) it.effect(`automatically compacts into a completed summary and retained recent turn (${v2 ? "v2" : "legacy"})`, () =>
+  it.effect("automatically compacts into a completed summary and retained recent turn", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionManager.Service
@@ -2233,9 +2144,7 @@ describe("SessionRunnerLLM", () => {
       })
       yield* session.resume(sessionID)
 
-      currentModel = v2 ? Model.update(compactModel, {
-        route: OpenAIChat.route.with({ limits: { context: 20_000, output: 50 } }),
-      }) : compactModel
+      currentModel = compactModel
       requests.length = 0
       responses = [
         fragmentFixture("text", "text-summary", ["## Goal\n- Preserve the task"]).completeEvents,
@@ -2246,24 +2155,10 @@ describe("SessionRunnerLLM", () => {
         prompt: Prompt.make({ text: "Recent exact request ".repeat(180) }),
         resume: false,
       })
-      const resume = () => v2
-        ? session.resume(sessionID).pipe(Effect.provideService(RunBudget.Active, RunBudget.createRunBudget({
-          max_context_tokens: 4_000, max_model_calls: 2,
-        })))
-        : session.resume(sessionID)
-      yield* resume()
+      yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(2)
-      // Proactive compaction reuses the request prefix (system, tools, history) and appends the summary instruction.
-      expect(requests[0].tools.length).toBeGreaterThan(0)
-      expect(requests[0].tools).toEqual(requests[1].tools)
-      expect(userTexts(requests[0]).at(-1)).toContain("continuation summary")
-      expect(userTexts(requests[0]).at(-1)).toContain("## Goal")
-      expect(userTexts(requests[0]).join("\n")).toContain("Earlier question")
-      expect((yield* durableRunEvents(sessionID)).at(-1)?.data).toMatchObject({
-        outcome: { type: "idle" },
-        telemetry: { modelCalls: 2, compactions: 1 },
-      })
+      expect(userTexts(requests[0])[0]).toContain("## Goal")
       expect(userTexts(requests[1])).toHaveLength(1)
       expect(userTexts(requests[1])[0]).toContain("<summary>\n## Goal\n- Preserve the task\n</summary>")
       expect(userTexts(requests[1])[0]).toContain(`[User]: ${"Recent exact request ".repeat(180)}`)
@@ -2286,12 +2181,13 @@ describe("SessionRunnerLLM", () => {
         prompt: Prompt.make({ text: "Newest exact request ".repeat(180) }),
         resume: false,
       })
-      yield* resume()
+      yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(2)
-      expect(userTexts(requests[0]).join("\n")).toContain("<summary>\n## Goal\n- Preserve the task\n</summary>")
-      expect(userTexts(requests[0]).join("\n")).toContain("Recent exact request")
-      expect(userTexts(requests[0]).at(-1)).toContain("continuation summary")
+      expect(userTexts(requests[0])[0]).toContain(
+        "<previous-summary>\n## Goal\n- Preserve the task\n</previous-summary>",
+      )
+      expect(userTexts(requests[0])[0]).toContain("Recent exact request")
       expect((yield* (yield* SessionStore.Service).context(sessionID))[0]).toMatchObject({
         type: "compaction",
         summary: "## Goal\n- Preserve the updated task",
@@ -2358,9 +2254,6 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(3)
-      expect((yield* durableRunEvents(sessionID)).at(-1)?.data).toMatchObject({
-        outcome: { type: "terminal-failure", error: { code: "context-overflow", message: "prompt too long" } },
-      })
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "compaction" },
         {
@@ -2608,10 +2501,6 @@ describe("SessionRunnerLLM", () => {
 
       expect(requests).toHaveLength(1)
       expect(requests[0]?.tools.map((tool) => tool.name)).toEqual(["echo", "defect"])
-      // Run telemetry reports provider usage, cache reuse and the same cost as the transcript.
-      const settledUsage = ((yield* durableRunEvents(sessionID)).at(-1)?.data as { telemetry?: { usage?: unknown } })
-        .telemetry?.usage
-      expect(settledUsage).toEqual({ input: 8, output: 4, cacheRead: 2, cacheWrite: 0, costUsd: 0.000041 })
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "user", text: "Use tools" },
         {
@@ -6298,9 +6187,6 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests).toHaveLength(1)
-      expect((yield* durableRunEvents(sessionID)).at(-1)?.data).toMatchObject({
-        outcome: { type: "terminal-failure", error: { code: "provider-error", message: "Provider unavailable" } },
-      })
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "user", text: "Fail durably" },
         {

@@ -218,21 +218,8 @@ test.skipIf(process.platform === "win32")("full TUI works without Node, preserve
     await until(async () => output.slice(helpStart).includes("Help") ? true : undefined, () => output)
     second.terminal!.write("\r")
     await until(async () => output.slice(helpStart).includes("PHINs Agent help") ? true : undefined, () => output)
-    const displayStart = output.length
     second.terminal!.write("\u0014")
-    let displayWidth = 160, redrawAfter = Date.now() + 250
-    await until(async () => {
-      const frame = Bun.stripANSI(output.slice(displayStart))
-      if (frame.includes("Display options") && frame.includes("Switch tagline to English")) return true
-      // Both the title and item can reuse letters from the help dialog. Request
-      // full frames while waiting, before requiring either complete label.
-      if (Date.now() >= redrawAfter) {
-        displayWidth = displayWidth === 160 ? 162 : 160
-        second.terminal!.resize(displayWidth, 40)
-        redrawAfter = Date.now() + 250
-      }
-      return undefined
-    }, () => output)
+    await until(async () => output.slice(helpStart).includes("Switch tagline to English") ? true : undefined, () => output)
     second.terminal!.write("\u001b[B".repeat(6))
     second.terminal!.write("\r")
     await until(async () => readFile(path.join(home, ".phins/state/kv.json"), "utf8")

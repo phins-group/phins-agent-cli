@@ -26,7 +26,6 @@ import { Git } from "../workspace/repository/git"
 import { AppPaths } from "./paths"
 import { Database } from "../storage/database"
 import { PermissionPolicy } from "../security/permissions/service"
-import { codingToolProfile, interactiveProfile } from "../security/profiles/interactive"
 
 import { PermissionSaved } from "../security/permissions/saved"
 import { FileSystem } from "../workspace/files/service"
@@ -42,7 +41,6 @@ import { Pty } from "../execution/terminal/service"
 import { SkillRegistry } from "../agents/skills/registry"
 import { SkillGuidance } from "../agents/skills/guidance"
 import { BuiltInTools } from "../tools/builtins"
-import { profileToolLayer } from "../tools/profile-tools"
 import { Image } from "../workspace/media/image"
 import { ToolRegistry } from "../tools/registry"
 import { ApplicationTools } from "../tools/application"
@@ -94,7 +92,10 @@ const locationDependencies = [
   ApplicationTools.layer,
 ] as const
 
-const locationLayer = (ref: Location.Ref, job = false, mcp = !job) => {
+export class LocationServiceRegistry extends LayerMap.Service<LocationServiceRegistry>()(
+  "@phins/example/LocationServiceMap",
+  {
+    lookup: (ref: Location.Ref) => {
       // F1.1: service graph luôn bắt đầu bằng identity layer của đúng location.
       const boot = Layer.effectDiscard(
         ref.scope === "chat-v1"
@@ -156,14 +157,11 @@ const locationLayer = (ref: Location.Ref, job = false, mcp = !job) => {
         Layer.provide(image),
       )
       // Configured contributions come after built-ins and before any consumer.
-      const launcherTools = profileToolLayer.pipe(Layer.provide(beforePlugins))
-      const toolContributions = interactiveProfile ? launcherTools
-        : codingToolProfile ? Layer.merge(builtInTools, launcherTools) : builtInTools
       const plugins = ExtensionLoader.locationLayer.pipe(
         Layer.provide(beforePlugins),
-        Layer.provide(toolContributions),
+        Layer.provide(builtInTools),
       )
-      const services = Layer.mergeAll(beforePlugins, toolContributions, plugins)
+      const services = Layer.mergeAll(beforePlugins, plugins)
       const skillGuidance = SkillGuidance.locationLayer.pipe(
         Layer.provide(services),
       )
@@ -173,9 +171,7 @@ const locationLayer = (ref: Location.Ref, job = false, mcp = !job) => {
       const model = SessionRunnerModel.locationLayer.pipe(
         Layer.provide(services),
       )
-      const workspaceServices = !job && !interactiveProfile
-      // A job graph starts MCP servers only when its key asks for them (a job granted MCP tools).
-      const mcpLayer = mcp && !interactiveProfile ? McpLocal.layer.pipe(Layer.provide(services)) : Layer.empty
+      const mcp = McpLocal.layer.pipe(Layer.provide(services))
       const snapshot = Snapshot.locationLayer.pipe(Layer.provide(services))
       const verifierContainment = VerifierOciContainment.layer.pipe(
         Layer.provide(snapshot),
@@ -212,32 +208,18 @@ const locationLayer = (ref: Location.Ref, job = false, mcp = !job) => {
         snapshot,
         runner,
         operations,
-        mcpLayer,
+        builtInTools,
+        mcp,
         referenceGuidance,
-        workspaceServices ? projectCopyRefresh : Layer.empty,
+        projectCopyRefresh,
       ).pipe(Layer.fresh)
-}
-export class LocationServiceRegistry extends LayerMap.Service<LocationServiceRegistry>()(
-  "@phins/example/LocationServiceMap",
-  {
-    lookup: (ref: Location.Ref) => locationLayer(ref),
+    },
     idleTimeToLive: "60 minutes",
     dependencies: [
       ...locationDependencies,
       EventBus.defaultLayer,
       VerificationSettlementPublisher.defaultLayer,
     ],
-  },
-) {}
-
-/** Same engine graph, with connector startup and copy refresh excluded from job execution. */
-export class JobLocationServiceRegistry extends LayerMap.Service<JobLocationServiceRegistry>()(
-  "@phins/JobLocationServiceMap",
-  {
-    // `mcp: true` selects a separate graph that starts the workspace's MCP servers; other jobs never start them.
-    lookup: ({ mcp, ...ref }: Location.Ref & { readonly mcp?: true }) => locationLayer(ref, true, mcp === true),
-    idleTimeToLive: "60 minutes",
-    dependencies: [...locationDependencies, EventBus.defaultLayer, VerificationSettlementPublisher.defaultLayer],
   },
 ) {}
 
@@ -256,6 +238,3 @@ export const sharedEventLayer = LocationServiceRegistry.layerNoDeps.pipe(
 export const locationServicesNode = ServiceGraph.node(sharedEventLayer, [
   EventBus.node,
 ])
-export const jobLocationServicesNode = ServiceGraph.node(JobLocationServiceRegistry.layerNoDeps.pipe(
-  Layer.provide([...locationDependencies, VerificationSettlementPublisher.layer]),
-), [EventBus.node])

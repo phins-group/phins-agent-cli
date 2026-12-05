@@ -44,10 +44,6 @@ const OpenAIChatTool = Schema.Struct({
 })
 type OpenAIChatTool = Schema.Schema.Type<typeof OpenAIChatTool>
 
-// Gemini's OpenAI-compatible endpoint returns a thought signature on tool calls and
-// rejects the next request (HTTP 400) unless it comes back in the same place.
-const GoogleExtraContent = Schema.Struct({ google: Schema.Struct({ thought_signature: Schema.String }) })
-
 const OpenAIChatAssistantToolCall = Schema.Struct({
   id: Schema.String,
   type: Schema.tag("function"),
@@ -55,7 +51,6 @@ const OpenAIChatAssistantToolCall = Schema.Struct({
     name: Schema.String,
     arguments: Schema.String,
   }),
-  extra_content: Schema.optional(GoogleExtraContent),
 })
 type OpenAIChatAssistantToolCall = Schema.Schema.Type<typeof OpenAIChatAssistantToolCall>
 
@@ -142,7 +137,6 @@ const OpenAIChatToolCallDelta = Schema.Struct({
   index: Schema.Number,
   id: optionalNull(Schema.String),
   function: optionalNull(OpenAIChatToolCallDeltaFunction),
-  extra_content: optionalNull(Schema.Unknown),
 })
 type OpenAIChatToolCallDelta = Schema.Schema.Type<typeof OpenAIChatToolCallDelta>
 
@@ -197,23 +191,14 @@ const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
     tool: (name) => ({ type: "function" as const, function: { name } }),
   })
 
-const thoughtSignature = (extra: unknown) => {
-  const google = isRecord(extra) ? extra.google : undefined
-  return isRecord(google) && typeof google.thought_signature === "string" ? google.thought_signature : undefined
-}
-
-const lowerToolCall = (part: ToolCallPart): OpenAIChatAssistantToolCall => {
-  const signature = part.providerMetadata?.google?.thoughtSignature
-  return {
-    id: part.id,
-    type: "function",
-    function: {
-      name: part.name,
-      arguments: ProviderShared.encodeJson(part.input),
-    },
-    ...(typeof signature === "string" ? { extra_content: { google: { thought_signature: signature } } } : {}),
-  }
-}
+const lowerToolCall = (part: ToolCallPart): OpenAIChatAssistantToolCall => ({
+  id: part.id,
+  type: "function",
+  function: {
+    name: part.name,
+    arguments: ProviderShared.encodeJson(part.input),
+  },
+})
 
 const lowerMedia = Effect.fn("OpenAIChat.lowerMedia")(function* (part: MediaPart) {
   const media = yield* ProviderShared.validateMedia("OpenAI Chat", part, IMAGE_MIMES)
@@ -433,23 +418,11 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     if (delta?.content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.content)
 
     for (const tool of toolDeltas) {
-      // Some servers (vLLM serving gpt-oss) continue a call's arguments under a new index without
-      // its id or name. Such a delta can only belong to the most recently started call.
-      const started = Object.keys(tools).map(Number)
-      const index = tools[tool.index] === undefined && !tool.id && !tool.function?.name && started.length > 0
-        ? Math.max(...started)
-        : tool.index
-      const signature = thoughtSignature(tool.extra_content)
       const result = ToolStream.appendOrStart(
         ADAPTER,
         tools,
-        index,
-        {
-          id: tool.id ?? undefined,
-          name: tool.function?.name ?? undefined,
-          text: tool.function?.arguments ?? "",
-          providerMetadata: signature === undefined ? undefined : { google: { thoughtSignature: signature } },
-        },
+        tool.index,
+        { id: tool.id ?? undefined, name: tool.function?.name ?? undefined, text: tool.function?.arguments ?? "" },
         "OpenAI Chat tool call delta is missing id or name",
       )
       if (ToolStream.isError(result)) return yield* result

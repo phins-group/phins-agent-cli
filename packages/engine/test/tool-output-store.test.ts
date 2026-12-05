@@ -132,7 +132,7 @@ describe("ToolOutputStore", () => {
   it.live("does not double-count structured data duplicated in projected text", () =>
     withStore(({ store }) =>
       Effect.gen(function* () {
-        const text = "x".repeat(Math.floor(ToolOutputStore.MAX_BYTES * 0.6))
+        const text = "x".repeat(30_000)
         const output = { structured: { output: text }, content: [{ type: "text" as const, text }] }
         expect(yield* store.bound({ sessionID, toolCallID: "call-duplicated", output })).toEqual({
           output,

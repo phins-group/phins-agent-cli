@@ -7,11 +7,10 @@ import { Admitted, Delivery } from "../../contracts/session/input"
 import type { Database } from "../../storage/database"
 import type { EventBus } from "../../runtime/events/bus"
 import { SessionEvent } from "../../contracts/events/session"
-import { SessionRunState } from "../../contracts/session/run-state"
 import { SessionMessage } from "../messages/service"
 import { Prompt } from "../../contracts/session/prompt"
 import { Session as SessionSchema } from "../../contracts/session/info"
-import { SessionInputTable, SessionInputOriginTable, SessionMessageTable, SessionRunStateTable, SessionTable } from "../../storage/tables/sessions"
+import { SessionInputTable, SessionInputOriginTable, SessionMessageTable, SessionTable } from "../../storage/tables/sessions"
 import { SessionInputOrigin } from "./origin"
 import { isDefaultTitle, titleFromPrompt } from "../title"
 
@@ -41,7 +40,6 @@ const fromRow = (
     delivery: row.delivery,
     timeCreated: DateTime.makeUnsafe(row.time_created),
     ...(row.promoted_seq === null ? {} : { promotedSeq: row.promoted_seq }),
-    ...(row.target_run_id == null ? {} : { targetRunID: row.target_run_id }),
     ...(origin === undefined ? {} : { origin: decodeOrigin(origin.origin) }),
   })
 
@@ -68,29 +66,6 @@ export class InputLifecycleConflict extends Schema.TaggedErrorClass<InputLifecyc
   id: SessionMessage.ID,
 }) {}
 
-export class RunTargetConflict extends Schema.TaggedErrorClass<RunTargetConflict>()("SessionInput.RunTargetConflict", {
-  runID: SessionRunState.ID,
-}) {}
-
-const checkTarget = Effect.fn("SessionInput.checkTarget")(function* (
-  db: DatabaseService,
-  input: { sessionID: SessionSchema.ID; delivery: Delivery; targetRunID?: SessionRunState.ID; origin?: SessionInputOrigin.Origin },
-) {
-  if (input.targetRunID === undefined) return
-  const active = input.delivery === "steer" && input.origin === undefined && (yield* db
-    .select({ runID: SessionRunStateTable.run_id })
-    .from(SessionRunStateTable)
-    .where(and(
-      eq(SessionRunStateTable.session_id, input.sessionID),
-      eq(SessionRunStateTable.run_id, input.targetRunID),
-      inArray(SessionRunStateTable.status, ["busy", "retrying"]),
-      isNull(SessionRunStateTable.input_id),
-    ))
-    .get()
-    .pipe(Effect.orDie))
-  if (!active) return yield* Effect.die(new RunTargetConflict({ runID: input.targetRunID }))
-})
-
 export const admit = Effect.fn("SessionInput.admit")(function* (
   db: DatabaseService,
   events: EventBus.Interface,
@@ -99,7 +74,6 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
     readonly sessionID: SessionSchema.ID
     readonly prompt: Prompt
     readonly delivery: Delivery
-    readonly targetRunID?: SessionRunState.ID
     /** Host-only provenance. This field is never accepted by the public prompt API. */
     readonly origin?: SessionInputOrigin.Origin
   },
@@ -111,7 +85,6 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
     id: input.id,
     sessionID: input.sessionID,
     delivery: input.delivery,
-    targetRunID: input.targetRunID,
     prompt,
     origin,
   }
@@ -130,7 +103,6 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
     timestamp,
     prompt,
     delivery: captured.delivery,
-    ...(captured.targetRunID === undefined ? {} : { targetRunID: captured.targetRunID }),
   }
   return yield* events
     .publish(
@@ -148,7 +120,6 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
                 sessionID: captured.sessionID,
                 prompt,
                 delivery: captured.delivery,
-                ...(captured.targetRunID === undefined ? {} : { targetRunID: captured.targetRunID }),
                 timeCreated: timestamp,
                 ...(origin === undefined ? {} : { origin }),
               }),
@@ -173,11 +144,9 @@ export const projectAdmitted = Effect.fn("SessionInput.projectAdmitted")(functio
     readonly prompt: Prompt
     readonly delivery: Delivery
     readonly timeCreated: DateTime.Utc
-    readonly targetRunID?: SessionRunState.ID
     readonly origin?: SessionInputOrigin.Origin
   },
 ) {
-  yield* checkTarget(db, input)
   if (input.origin !== undefined) {
     const session = yield* db
       .select({
@@ -237,7 +206,6 @@ export const projectAdmitted = Effect.fn("SessionInput.projectAdmitted")(functio
       admitted_seq: input.admittedSeq,
       prompt: encodePrompt(input.prompt),
       delivery: input.delivery,
-      target_run_id: input.targetRunID,
       time_created: DateTime.toEpochMillis(input.timeCreated),
     })
     .onConflictDoNothing()
@@ -270,7 +238,6 @@ export const projectPrompted = Effect.fn("SessionInput.projectPrompted")(functio
     readonly delivery: Delivery
     readonly timeCreated: DateTime.Utc
     readonly promotedSeq: number
-    readonly targetRunID?: SessionRunState.ID
   },
 ) {
   // The local event must not promote or erase a command's durable provenance.
@@ -281,7 +248,6 @@ export const projectPrompted = Effect.fn("SessionInput.projectPrompted")(functio
     .get()
     .pipe(Effect.orDie)
   if (receipt) return yield* Effect.die(new InputLifecycleConflict({ id: input.id }))
-  yield* checkTarget(db, input)
   const updated = yield* db
     .update(SessionInputTable)
     .set({ promoted_seq: input.promotedSeq })
@@ -308,7 +274,6 @@ export const projectPrompted = Effect.fn("SessionInput.projectPrompted")(functio
     return
   }
 
-  if (input.targetRunID !== undefined) return yield* Effect.die(new InputLifecycleConflict({ id: input.id }))
   yield* db
     .insert(SessionInputTable)
     .values({
@@ -384,7 +349,6 @@ export const hasPending = Effect.fn("SessionInput.hasPending")(function* (
         eq(SessionInputTable.session_id, sessionID),
         isNull(SessionInputTable.promoted_seq),
         eq(SessionInputTable.delivery, delivery),
-        isNull(SessionInputTable.target_run_id),
       ),
     )
     .limit(1)
@@ -399,12 +363,10 @@ export const equivalent = (
     readonly sessionID: SessionSchema.ID
     readonly prompt: Prompt
     readonly delivery: Delivery
-    readonly targetRunID?: SessionRunState.ID
     readonly origin?: SessionInputOrigin.Origin
   },
 ) =>
   input.delivery === expected.delivery &&
-  input.targetRunID === expected.targetRunID &&
   matchesPrompt(input, expected) &&
   isDeepStrictEqual(
     input.origin === undefined ? undefined : encodeOrigin(input.origin),
@@ -422,7 +384,6 @@ const matchesProjection = (
     readonly prompt: Prompt
     readonly delivery: Delivery
     readonly timeCreated: DateTime.Utc
-    readonly targetRunID?: SessionRunState.ID
     readonly origin?: SessionInputOrigin.Origin
   },
 ) =>
@@ -452,7 +413,6 @@ const publish = Effect.fn("SessionInput.publish")(function* (
         messageID: id,
         prompt: decodePrompt(row.prompt),
         delivery: row.delivery,
-        ...(row.target_run_id == null ? {} : { targetRunID: row.target_run_id }),
       })
       .pipe(
         Effect.catchDefect((defect) =>
@@ -476,7 +436,6 @@ export const promoteSelected = Effect.fn("SessionInput.promoteSelected")(functio
     readonly delivery: Delivery
     readonly messageIDs: ReadonlyArray<SessionMessage.ID>
   },
-  runID?: SessionRunState.ID,
 ) {
   const delivery = selection.delivery
   const ids = [...selection.messageIDs]
@@ -505,7 +464,7 @@ export const promoteSelected = Effect.fn("SessionInput.promoteSelected")(functio
     db,
     events,
     sessionID,
-    rows.filter((row) => row.promoted_seq === null && (row.target_run_id == null || row.target_run_id === runID)),
+    rows.filter((row) => row.promoted_seq === null),
   )
 })
 
@@ -523,7 +482,6 @@ export const promoteSteers = Effect.fn("SessionInput.promoteSteers")(function* (
         eq(SessionInputTable.session_id, sessionID),
         isNull(SessionInputTable.promoted_seq),
         eq(SessionInputTable.delivery, "steer"),
-        isNull(SessionInputTable.target_run_id),
         lte(SessionInputTable.admitted_seq, cutoff),
       ),
     )

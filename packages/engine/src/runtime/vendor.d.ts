@@ -23,5 +23,3 @@ declare module "*.wasm" {
   const path: string
   export default path
 }
-declare module "@anthropic-ai/sandbox-runtime/vendor/seccomp/arm64/apply-seccomp" { const file: string; export default file }
-declare module "@anthropic-ai/sandbox-runtime/vendor/seccomp/x64/apply-seccomp" { const file: string; export default file }

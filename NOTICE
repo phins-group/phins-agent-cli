@@ -15,6 +15,10 @@ or attribute the original work to PHINs.
 License-text reference (not the original code-import revision):
 https://raw.githubusercontent.com/anomalyco/opencode/ef3fd5900fd33289576ea7853afacb3c2b06bf33/LICENSE
 
+The historical vercel/ms example retains its own MIT notice:
+Copyright (c) 2016 Zeit, Inc.
+See examples/live/ms-pr111/license.md and examples/live/UPSTREAM.json.
+
 Other retained license notices are in notices/ and THIRD_PARTY.md. Dependencies
 remain under their respective licenses; their code is not licensed by this file.
 Dependency metadata is recorded in notices/dependency-licenses.json.

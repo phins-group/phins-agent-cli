@@ -59,7 +59,7 @@ export function isVisiblePaletteCommand(command: Command) {
 }
 
 const paletteOrder = new Map(
-  ["models", "new", "sessions", "compact", "setup", "help", "exit", "skills", "profile", "job", "jobs"].map((name, index) => [name, index]),
+  ["models", "new", "sessions", "compact", "setup", "help", "exit"].map((name, index) => [name, index]),
 )
 
 export function comparePaletteCommands(a: Command, b: Command) {

@@ -3,7 +3,6 @@ import { Effect } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { isDeepStrictEqual } from "node:util"
 import * as LocalPolicy from "../security/launcher-policy"
-import { interactiveProfile } from "../security/profiles/interactive"
 import type { Location } from "../workspace/location"
 import { ProcessRunner } from "../execution/process/runner"
 import { ProcessSandbox } from "../execution/sandbox"
@@ -12,9 +11,7 @@ import { Hash } from "../shared/hash"
 import { VerifierContainment } from "./containment"
 import { VerifierRegistry } from "./registry"
 
-// A Linux launcher container uses the caller's independent build verifier.
-export const enabled = LocalPolicy.enabled && !LocalPolicy.launcherContainer
-  && !LocalPolicy.localProjectEditing && !interactiveProfile
+export const enabled = LocalPolicy.enabled
 const fail = (reason: VerifierContainment.ErrorReason, message: string) =>
   new VerifierContainment.Error({ reason, message })
 

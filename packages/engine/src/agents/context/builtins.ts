@@ -4,7 +4,6 @@ import { DateTime, Effect, Layer, Schema } from "effect"
 import { Location } from "../../workspace/location"
 import { SystemContext } from "./system"
 import { InstructionContext } from "./instructions"
-import { MemoryContext } from "./memory"
 import { SystemContextRegistry } from "./registry"
 
 const builtIns = Layer.effectDiscard(
@@ -41,7 +40,7 @@ const builtIns = Layer.effectDiscard(
   }),
 )
 
-export const layer = Layer.mergeAll(builtIns, InstructionContext.layer, MemoryContext.layer).pipe(
+export const layer = Layer.mergeAll(builtIns, InstructionContext.layer).pipe(
   Layer.provideMerge(SystemContextRegistry.layer),
 )
 

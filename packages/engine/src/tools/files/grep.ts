@@ -4,7 +4,6 @@ import { ToolFailure } from "../../inference/api"
 import { Effect, Layer, Schema } from "effect"
 import path from "path"
 import * as LocalPolicy from "../../security/launcher-policy"
-import * as Delegation from "../../security/permissions/delegation"
 import { FileSystem } from "../../workspace/files/service"
 import { FileAccess } from "../../workspace/files/access"
 import { Location } from "../../workspace/location"
@@ -13,7 +12,6 @@ import { Ripgrep } from "../../workspace/search/ripgrep"
 import { RelativePath } from "../../shared/schema"
 import { Tool } from "../definition"
 import { Tools } from "../registration"
-import * as JobSearch from "../../jobs/search"
 
 export const name = "grep"
 
@@ -61,7 +59,7 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withJobPermission(Tool.withOriginPermission(
+        [name]: Tool.withOriginPermission(
           Tool.make({
             parallel: true,
             description:
@@ -81,7 +79,6 @@ export const layer = Layer.effectDiscard(
             ],
             execute: (input, context) =>
               Effect.gen(function* () {
-                const jobTarget = yield* JobSearch.prepare(input.path)
                 yield* permission.assert({
                   action: name,
                   resources: [input.pattern],
@@ -91,37 +88,25 @@ export const layer = Layer.effectDiscard(
                     path: input.path,
                     include: input.include,
                     limit: input.limit,
-                    ...(jobTarget ? { jobSearch: jobTarget.absolute } : {}),
                   },
                   sessionID: context.sessionID,
                   agent: context.agent,
                   source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
                 })
-                if (jobTarget) return yield* JobSearch.grep(input, ripgrep)
                 const target = path.resolve(location.directory, input.path ?? ".")
                 yield* LocalPolicy.assertPath(location.directory, target)
-                const explore = (yield* Delegation.Current)?.explore
-                if (explore && !Delegation.explorePath(location.directory, target))
-                  return yield* new ToolFailure({ message: "Explore searches only within the selected project" })
                 const info = yield* fs.stat(target).pipe(Effect.catch(() => Effect.succeed(undefined)))
-                if (explore && info?.type !== "Directory" && info?.type !== "File")
-                  return yield* new ToolFailure({ message: "Explore requires a project file or directory" })
-                const cwd = info?.type === "Directory" ? target : path.dirname(target)
                 return yield* ripgrep
                   .grep({
-                    cwd,
+                    cwd: info?.type === "Directory" ? target : path.dirname(target),
                     pattern: input.pattern,
                     file: info?.type === "File" ? path.basename(target) : undefined,
                     include: input.include,
-                    limit: Math.min(input.limit ?? Number.MAX_SAFE_INTEGER, explore ? 100 : Infinity),
+                    limit: input.limit ?? Number.MAX_SAFE_INTEGER,
                   })
                   .pipe(
                     Effect.map((result) =>
-                      result.filter((match) => {
-                        const target = path.resolve(cwd, match.entry.path)
-                        return explore ? Delegation.explorePath(location.directory, target)
-                          : !LocalPolicy.enabled || LocalPolicy.permitted(location.directory, target)
-                      }).map((match) =>
+                      result.filter((match) => !LocalPolicy.enabled || LocalPolicy.permitted(location.directory, path.resolve(info?.type === "Directory" ? target : path.dirname(target), match.entry.path))).map((match) =>
                         FileSystem.Match.make({
                           ...match,
                           entry: FileSystem.Entry.make({
@@ -129,7 +114,10 @@ export const layer = Layer.effectDiscard(
                             path: RelativePath.make(
                               path.relative(
                                 location.directory,
-                                path.resolve(cwd, match.entry.path),
+                                path.resolve(
+                                  info?.type === "Directory" ? target : path.dirname(target),
+                                  match.entry.path,
+                                ),
                               ),
                             ),
                           }),
@@ -139,7 +127,7 @@ export const layer = Layer.effectDiscard(
                   )
               }).pipe(Effect.mapError(() => new ToolFailure({ message: `Unable to grep for ${input.pattern}` }))),
           }),
-        )),
+        ),
       })
       .pipe(Effect.orDie)
   }),

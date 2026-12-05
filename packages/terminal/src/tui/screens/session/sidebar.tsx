@@ -3,7 +3,7 @@ import { useSessionState } from "../../state/sessions"
 import { createMemo, Show } from "solid-js"
 import { useTheme } from "../../theme/provider"
 import { useTuiConfig } from "../../config/settings"
-import { InstallationChannel, InstallationVersion } from "@phins/engine/runtime/version"
+import { InstallationChannel } from "@phins/engine/runtime/version"
 import { usePluginRuntime } from "../../extensions/provider"
 
 import { getScrollAcceleration } from "../../platform/scroll"
@@ -40,7 +40,7 @@ export function Sidebar(props: { sessionID?: string; overlay?: boolean }) {
       <box flexShrink={0} paddingBottom={2}>
         <text fg={theme.textMuted}>
           <span style={{ fg: theme.success }}>•</span>{" "}
-          <span style={{ fg: theme.text }}>PHINs</span> <span>v{InstallationVersion}</span>
+          <span style={{ fg: theme.text }}>PHINs</span> <span>v0.1.0</span>
         </text>
       </box>
       <scrollbox

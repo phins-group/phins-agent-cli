@@ -26,8 +26,6 @@ export class Remote extends Schema.Class<Remote>("ConfigV2.MCP.Remote")({
   type: Schema.Literal("remote"),
   url: Schema.String,
   headers: Schema.Record(Schema.String, Schema.String).pipe(Schema.optional),
-  allowed_tools: Schema.Array(Schema.String.check(Schema.isNonEmpty()))
-    .check(Schema.isMaxLength(128)).pipe(Schema.optional),
   oauth: Schema.Union([OAuth, Schema.Literal(false)]).pipe(Schema.optional),
   disabled: Schema.Boolean.pipe(Schema.optional),
   timeout: PositiveInt.pipe(Schema.optional),
@@ -37,6 +35,5 @@ export const Server = Schema.Union([Local, Remote]).pipe(Schema.toTaggedUnion("t
 
 export class Info extends Schema.Class<Info>("ConfigV2.MCP")({
   timeout: PositiveInt.pipe(Schema.optional),
-  remote_enabled: Schema.Boolean.pipe(Schema.optional),
   servers: Schema.Record(Schema.String, Server).pipe(Schema.optional),
 }) {}

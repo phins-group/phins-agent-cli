@@ -34,83 +34,6 @@ import { EventSchema } from "../../api/resources/event"
 
 const DefaultSessionsLimit = 50
 
-type SnapshotMessage = typeof SessionSnapshotResponse.Encoded.data.messages.data[number]
-
-const displayOutput = (text: string) =>
-  text.length <= 8_192 ? text : text.slice(0, 4_096) + "\n…\n" + text.slice(-4_096)
-
-function activityMessage(message: SnapshotMessage): SnapshotMessage {
-  const base = { ...message, metadata: undefined }
-  switch (message.type) {
-    case "user":
-      return { ...message, metadata: undefined, files: undefined, agents: undefined, text: message.text.slice(0, 8_192) }
-    case "shell":
-      return { ...message, metadata: undefined, output: displayOutput(message.output) }
-    case "assistant": {
-      const content = message.content.flatMap<typeof message.content[number]>((part) => {
-        if (part.type === "reasoning") return []
-        if (part.type === "text") return [{ ...part, text: part.text.slice(0, 12_000) }]
-        const state = part.state
-        if (state.status === "pending") return [{ ...part, provider: undefined, state: { status: "pending", input: "" } }]
-        const input = typeof state.input.path === "string" ? { path: state.input.path.slice(0, 256) } : {}
-        const { command, output, exitCode, timedOut, truncated, todos } = state.structured
-        const structured = {
-          ...(typeof command === "string" ? { command: command.slice(0, 512) } : {}),
-          ...(part.name === "bash" && typeof output === "string" ? { output: displayOutput(output) } : {}),
-          exitCode, timedOut, truncated,
-          ...(Array.isArray(todos) ? {
-            todos: todos.slice(0, 12).map((todo) => ({
-              content: typeof todo?.content === "string" ? todo.content.slice(0, 240) : "",
-              status: todo?.status,
-            })),
-          } : {}),
-        }
-        const visible = { input, structured, content: [] }
-        return [{
-          ...part, provider: undefined,
-          state: state.status === "error"
-            ? { ...visible, status: "error", error: state.error }
-            : state.status === "completed"
-              ? { ...visible, status: "completed" }
-              : { ...visible, status: "running" },
-        }]
-      })
-      return { ...message, metadata: undefined, snapshot: undefined, content }
-    }
-    default:
-      return base
-  }
-}
-
-function activityMessages(rows: readonly SnapshotMessage[]): SnapshotMessage[] {
-  // Leave room for the session envelope and keep the visible user anchors for run attribution.
-  let remaining = 1_000_000
-  const users = rows.filter((row) => row.type === "user")
-  const retained = new Map(users.map((row) => [row.id, activityMessage(row)]))
-  remaining -= Buffer.byteLength(JSON.stringify([...retained.values()]))
-  for (const row of rows) {
-    if (row.type !== "assistant" && row.type !== "shell") continue
-    const message = activityMessage(row)
-    let size = Buffer.byteLength(JSON.stringify(message)) + 1
-    if (size > remaining && message.type === "assistant" && remaining > 16_384) {
-      // Preserve the most recent parts, including the final answer and newest checks.
-      const content = [...message.content]
-      while (size > remaining && content.length) {
-        size -= Buffer.byteLength(JSON.stringify(content.shift())) + 1
-      }
-      retained.set(row.id, { ...message, content })
-      remaining -= size
-    } else if (size <= remaining) {
-      retained.set(row.id, message)
-      remaining -= size
-    }
-  }
-  return rows.flatMap((row) => {
-    const message = retained.get(row.id)
-    return message ? [message] : []
-  })
-}
-
 const originUnavailable = (error: SessionInputOrigin.UnavailableError) =>
   new ServiceUnavailableError({ message: error.message, service: "session.origin" })
 
@@ -177,11 +100,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 message: "Node Service generation changed; rediscover before reading a snapshot",
               })
           }
-          const activity = ctx.query.view === "activity"
-          const snapshot = yield* session.snapshot({
-            sessionID: ctx.params.sessionID,
-            limit: activity ? Math.min(ctx.query.limit ?? 20, 48) : ctx.query.limit,
-          }).pipe(
+          const snapshot = yield* session.snapshot({ sessionID: ctx.params.sessionID, limit: ctx.query.limit }).pipe(
             Effect.catchTag(
               "Session.NotFoundError",
               (error) => new SessionNotFoundError({ sessionID: error.sessionID, message: "Session not found" }),
@@ -209,10 +128,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               after: snapshot.after,
             },
           }).pipe(Effect.orDie)
-          const response = activity
-            ? { data: { ...encoded.data, messages: { ...encoded.data.messages, data: activityMessages(encoded.data.messages.data) } } }
-            : encoded
-          return HttpServerResponse.jsonUnsafe(response, {
+          return HttpServerResponse.jsonUnsafe(encoded, {
             headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
           })
         }),
@@ -388,7 +304,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.switchAgent",
         Effect.fn(function* (ctx) {
           yield* session.switchAgent({ sessionID: ctx.params.sessionID, agent: ctx.payload.agent }).pipe(
-            Effect.catchTag("SessionInputOrigin.UnavailableError", originUnavailable),
             Effect.catchTag("Session.NotFoundError", (error) =>
               Effect.fail(
                 new SessionNotFoundError({
@@ -405,7 +320,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.switchModel",
         Effect.fn(function* (ctx) {
           yield* session.switchModel({ sessionID: ctx.params.sessionID, model: ctx.payload.model }).pipe(
-            Effect.catchTag("SessionInputOrigin.UnavailableError", originUnavailable),
             Effect.catchTag("Session.NotFoundError", (error) =>
               Effect.fail(
                 new SessionNotFoundError({
@@ -439,7 +353,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 prompt: ctx.payload.prompt,
                 delivery: ctx.payload.delivery,
                 resume: ctx.payload.resume,
-                targetRunID: ctx.payload.targetRunID,
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", (error) =>
@@ -453,10 +366,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 Effect.catchTag("Session.PromptConflictError", (error) =>
                   Effect.fail(
                     new ConflictError({
-                    message: error.targetRunID === undefined
-                      ? `Prompt message ID conflicts with an existing durable record: ${error.messageID}`
-                      : "The requested local run is no longer available for steering",
-                    resource: error.targetRunID ?? error.messageID,
+                      message: `Prompt message ID conflicts with an existing durable record: ${error.messageID}`,
+                      resource: error.messageID,
                     }),
                   ),
                 ),

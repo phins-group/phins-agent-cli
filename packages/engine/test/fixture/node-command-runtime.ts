@@ -136,13 +136,11 @@ try {
     const { db } = yield* Database.Service
     const session = yield* sessions.create({ location: ref })
     yield* AgentRegistry.Service.use((agents) =>
-      agents.transform((draft) => {
-        // Pin the agent this fixture grants, as `default_agent` in configuration would.
-        draft.default(AgentRegistry.defaultID)
+      agents.transform((draft) =>
         draft.update(AgentRegistry.defaultID, (agent) => {
           agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
-        })
-      }),
+        }),
+      ),
     ).pipe(Effect.provide(LocationServiceRegistry.get(ref)))
     yield* sessions.prompt({
       sessionID: session.id,

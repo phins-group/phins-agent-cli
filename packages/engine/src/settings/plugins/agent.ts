@@ -67,8 +67,6 @@ export const Plugin = define({
                 Object.assign(agent.request.body, item.request.body ?? {})
               }
               if (item.system !== undefined) agent.system = item.system
-              if (item.system_append?.trim())
-                agent.system = [agent.system, item.system_append].filter(Boolean).join("\n\n")
               if (item.description !== undefined) agent.description = item.description
               if (item.mode !== undefined) agent.mode = item.mode
               if (item.hidden !== undefined) agent.hidden = item.hidden

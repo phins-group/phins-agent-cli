@@ -161,7 +161,6 @@ export const SessionInputTable = sqliteTable(
       .references(() => SessionTable.id, { onDelete: "cascade" }),
     prompt: text({ mode: "json" }).notNull().$type<Prompt>(),
     delivery: text().$type<SessionInput.Delivery>().notNull(),
-    target_run_id: text().$type<SessionRunState.ID>(),
     admitted_seq: integer().notNull(),
     promoted_seq: integer(),
     time_created: integer()
@@ -228,7 +227,7 @@ export const SessionRunStateTable = sqliteTable(
     status: text().$type<SessionRunState.Status>().notNull(),
     attempt: integer(),
     next_retry_at: integer(),
-    error: text({ mode: "json" }).$type<SessionRunState.RetryError | SessionRunState.Failure>(),
+    error: text({ mode: "json" }).$type<SessionRunState.RetryError | SessionMessage.UnknownError>(),
     time_started: integer().notNull(),
     time_settled: integer(),
   },

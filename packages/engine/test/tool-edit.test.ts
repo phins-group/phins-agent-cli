@@ -20,7 +20,6 @@ import { toolIdentity, executeTool, settleTool, toolDefinitions } from "./lib/to
 const sessionID = SessionManager.ID.make("ses_edit_tool_test")
 const assertions: PermissionPolicy.AssertInput[] = []
 const writes: string[] = []
-const renames: [from: string, to: string][] = []
 let reads = 0
 let denyAction: string | undefined
 let afterRead = (_target: string, _content: Uint8Array): Effect.Effect<void> => Effect.void
@@ -45,7 +44,6 @@ const permission = Layer.succeed(
 const reset = () => {
   assertions.length = 0
   writes.length = 0
-  renames.length = 0
   reads = 0
   denyAction = undefined
   afterRead = () => Effect.void
@@ -71,7 +69,6 @@ const filesystem = Layer.effect(
         Effect.sync(() => writes.push(target)).pipe(Effect.andThen(fs.writeFile(target, content, options))),
       writeFileString: (target, content, options) =>
         Effect.sync(() => writes.push(target)).pipe(Effect.andThen(fs.writeFileString(target, content, options))),
-      rename: (from, to) => fs.rename(from, to).pipe(Effect.tap(() => Effect.sync(() => { renames.push([from, to]) }))),
     })
   }),
 ).pipe(Layer.provide(FileAccess.defaultLayer))
@@ -136,12 +133,7 @@ describe("EditTool", () => {
                 })
                 expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after\nrest\n")
                 expect(assertions).toMatchObject([{ sessionID, action: "edit", resources: ["hello.txt"], save: ["*"] }])
-                const canonical = yield* Effect.promise(() => fs.realpath(target))
-                expect(writes).toHaveLength(1)
-                const staged = writes[0]!
-                expect(path.dirname(path.dirname(staged))).toBe(path.dirname(canonical))
-                expect(renames).toEqual([[staged, canonical]])
-                expect(yield* Effect.promise(() => fs.readdir(path.dirname(canonical)))).toEqual(["hello.txt"])
+                expect(writes).toEqual([yield* Effect.promise(() => fs.realpath(target))])
               }),
             ),
           ),
@@ -309,13 +301,8 @@ describe("EditTool", () => {
                 ).toEqual({
                   type: "error",
                   value:
-                    "Could not find oldString in the file. Read the file and copy its current text exactly.",
+                    "Could not find oldString in the file. It must match exactly, including whitespace and indentation.",
                 })
-                const mismatch = call({ path: "matches.txt", oldString: "same missing", newString: "after" })
-                expect((yield* executeTool(registry, mismatch)).value).toContain('1: "same same"')
-                denyAction = "read"
-                expect((yield* executeTool(registry, mismatch)).value).not.toContain("same same")
-                denyAction = undefined
                 expect(
                   yield* executeTool(registry, call({ path: "matches.txt", oldString: "same", newString: "after" })),
                 ).toEqual({
@@ -358,23 +345,20 @@ describe("EditTool", () => {
     ),
   )
 
-  for (const fuzzy of [false, true]) it.live(`preserves BOM and CRLF line endings (${fuzzy ? "fuzzy" : "exact"})`, () =>
+  it.live("preserves BOM and CRLF line endings", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),
       (tmp) => {
         reset()
         const target = path.join(tmp.path, "windows.txt")
-        const indent = fuzzy ? "\t" : ""
-        return Effect.promise(() => fs.writeFile(target, `\uFEFF${indent}before\r\n${indent}rest\r\n`)).pipe(
+        return Effect.promise(() => fs.writeFile(target, "\uFEFFbefore\r\nrest\r\n")).pipe(
           Effect.andThen(
             withTool(tmp.path, (registry) =>
-              settleTool(registry, call({ path: "windows.txt", oldString: "before\nrest", newString: "after\nrest" })),
+              executeTool(registry, call({ path: "windows.txt", oldString: "before\nrest", newString: "after\nrest" })),
             ),
           ),
-          Effect.andThen((settled) => Effect.gen(function* () {
-            if (fuzzy) expect(settled.output?.structured).toMatchObject({ matchStrategy: "indentation", replacements: 1 })
-            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(`\uFEFF${indent}after\r\n${indent}rest\r\n`)
-          })),
+          Effect.andThen(() => Effect.promise(() => fs.readFile(target, "utf8"))),
+          Effect.tap((content) => Effect.sync(() => expect(content).toBe("\uFEFFafter\r\nrest\r\n"))),
         )
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
@@ -423,46 +407,11 @@ test("keeps the locked edit schema, semantics docstring, and deferred TODOs visi
     "absolute external paths retain mutation capability through a separate\n * external_directory approval before edit approval.",
   )
   for (const todo of [
+    "Port V1 fuzzy correction strategies only after exact-edit behavior is established: line-trimmed matching, block-anchor fallback, indentation correction, and similarity-threshold review.",
     "Publish watcher/file-edit events after V2 watcher integration exists.",
     "Add snapshots / undo after design exists.",
   ]) {
     expect(source).toContain(`TODO: ${todo}`)
   }
   expect(source).toContain("Formatting is an explicit tool with separate command approval.")
-})
-
-test("fuzzy edit preserves indentation, rejects ambiguity, and matches anchored blocks", () => {
-  expect(EditTool.findEdit("  value   \n", "  value", "  next", "\n"))
-    .toEqual({ strategy: "line-trimmed", content: "  next\n" })
-  expect(EditTool.findEdit("\tvalue\r\n\t  next\r\n", "value\r\n  next", "value\r\n  changed", "\r\n"))
-    .toEqual({ strategy: "indentation", content: "\tvalue\r\n\t  changed\r\n" })
-  expect(EditTool.findEdit("one\n  value\n  value\n", "value", "next", "\n")).toBe("ambiguous")
-  expect(EditTool.findEdit("open\n\nvalue\nclose\n", "open\nvalue\nclose", "open\nnext\nclose", "\n"))
-    .toEqual({ strategy: "block-anchor", content: "open\nnext\nclose\n" })
-  expect(EditTool.findEdit("open\nnot the same\nclose\n", "open\nvalue\nclose", "open\nnext\nclose", "\n")).toBeUndefined()
-  expect(EditTool.findEdit("  value\nnext\n", "value\n", "updated\n", "\n"))
-    .toEqual({ strategy: "indentation", content: "  updated\nnext\n" })
-})
-
-test("paired edit oracle compares the same file and replacement under exact and fuzzy matching", () => {
-  const cases = [
-    { file: "header\nvalue\n", search: "value", replacement: "new", expected: "header\nnew\n" },
-    { file: "  value \n", search: "  value\t", replacement: "  new", expected: "  new\n" },
-    { file: "  first\n    second\n", search: "first\n  second", replacement: "first\n  new", expected: "  first\n    new\n" },
-    { file: "open\n\nvalue\nclose\n", search: "open\nvalue\nclose", replacement: "open\nnew\nclose", expected: "open\nnew\nclose\n" },
-    { file: "  value\n  value\n", search: "\tvalue", replacement: "\tnew", expected: undefined },
-    { file: "open\ndifferent\nclose\n", search: "open\nvalue\nclose", replacement: "open\nnew\nclose", expected: undefined },
-  ]
-  let exactFailures = 0, fuzzyFailures = 0
-  for (const { file, search, replacement, expected } of cases) {
-    const index = file.indexOf(search)
-    const exact = index >= 0 && file.indexOf(search, index + search.length) < 0
-      ? file.replace(search, () => replacement) : undefined
-    const fallback = exact === undefined && EditTool.findEdit(file, search, replacement, "\n")
-    const fuzzy = exact ?? (fallback && fallback !== "ambiguous" ? fallback.content : undefined)
-    expect(fuzzy).toBe(expected)
-    if (exact === undefined) exactFailures++
-    if (fuzzy === undefined) fuzzyFailures++
-  }
-  expect({ exactFailures, fuzzyFailures }).toEqual({ exactFailures: 5, fuzzyFailures: 2 })
 })

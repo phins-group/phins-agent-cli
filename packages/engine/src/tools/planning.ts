@@ -6,7 +6,6 @@ import { PermissionPolicy } from "../security/permissions/service"
 import { SessionTodo } from "../sessions/tasks"
 import { Tool } from "./definition"
 import { Tools } from "./registration"
-import { JobContext } from "../jobs/context"
 
 export const name = "todowrite"
 
@@ -29,7 +28,7 @@ export const layer = Layer.effectDiscard(
 
     yield* tools
       .register({
-        [name]: Tool.withJobPermission(Tool.withOriginPermission(
+        [name]: Tool.withOriginPermission(
           Tool.make({
             description:
               "Create and maintain a structured task list for the current coding session. Use it to track progress during multi-step work and keep todo statuses current.",
@@ -38,7 +37,6 @@ export const layer = Layer.effectDiscard(
             toModelOutput: ({ output }) => [{ type: "text", text: toModelOutput(output) }],
             execute: (input, context) =>
               Effect.gen(function* () {
-                yield* JobContext.check
                 yield* permission.assert({
                   action: name,
                   resources: ["*"],
@@ -47,12 +45,11 @@ export const layer = Layer.effectDiscard(
                   agent: context.agent,
                   source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
                 })
-                yield* JobContext.check
                 yield* todos.update({ sessionID: context.sessionID, todos: input.todos })
                 return { todos: input.todos }
               }).pipe(Effect.mapError(() => new ToolFailure({ message: "Unable to update todos" }))),
           }),
-        )),
+        ),
       })
       .pipe(Effect.orDie)
   }),

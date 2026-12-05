@@ -1,7 +1,7 @@
 export * as FileMutation from "./mutation"
 
-import { Context, Effect, Layer, Option, Schema } from "effect"
-import { dirname, join } from "path"
+import { Context, Effect, Layer, Schema } from "effect"
+import { dirname } from "path"
 import { KeyedMutex } from "../../runtime/effect/keyed-mutex"
 import { FileAccess } from "./access"
 
@@ -61,7 +61,6 @@ export interface Interface {
     input: ConditionalWriteInput,
   ) => Effect.Effect<WriteResult, StaleContentError | FileAccess.Error>
   readonly remove: (input: RemoveInput) => Effect.Effect<RemoveResult, FileAccess.Error>
-  readonly removeIfUnchanged: (input: RemoveInput & { readonly expected: Uint8Array }) => Effect.Effect<RemoveResult, StaleContentError | FileAccess.Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@phins/v2/FileMutation") {}
@@ -143,39 +142,16 @@ export const layer = Layer.effect(
 
     const writeIfUnchanged = Effect.fn("FileMutation.writeIfUnchanged")((input: ConditionalWriteInput) =>
       withTargetLock(input.target)(
-        Effect.scoped(Effect.gen(function* () {
-          const path = input.target.canonical
-          const original = yield* fs.stat(path)
-          const current = yield* fs.readFile(path)
+        Effect.gen(function* () {
+          const current = yield* fs.readFile(input.target.canonical)
           if (!sameBytes(current, input.expected)) {
-            return yield* new StaleContentError({ path })
+            return yield* new StaleContentError({ path: input.target.canonical })
           }
-
-          const directory = yield* fs.makeTempDirectoryScoped({ directory: dirname(path), prefix: ".phins-write-" })
-          const staged = join(directory, "content")
-          yield* fs.copyFile(path, staged)
           yield* typeof input.content === "string"
-            ? fs.writeFileString(staged, input.content)
-            : fs.writeFile(staged, input.content)
-          const stagedInfo = yield* fs.stat(staged)
-          const uid = Option.getOrUndefined(original.uid)
-          const gid = Option.getOrUndefined(original.gid)
-          if (uid !== undefined && gid !== undefined &&
-              (uid !== Option.getOrUndefined(stagedInfo.uid) || gid !== Option.getOrUndefined(stagedInfo.gid))) {
-            yield* fs.chown(staged, uid, gid)
-          }
-          if ((stagedInfo.mode & 0o777) !== (original.mode & 0o777)) {
-            yield* fs.chmod(staged, original.mode & 0o777)
-          }
-
-          const latest = yield* fs.stat(path)
-          if (latest.dev !== original.dev || Option.getOrUndefined(latest.ino) !== Option.getOrUndefined(original.ino) ||
-              latest.mode !== original.mode || !sameBytes(yield* fs.readFile(path), input.expected)) {
-            return yield* new StaleContentError({ path })
-          }
-          yield* fs.rename(staged, path)
+            ? fs.writeFileString(input.target.canonical, input.content)
+            : fs.writeFile(input.target.canonical, input.content)
           return writeResult(input.target, true)
-        })),
+        }),
       ),
     )
 
@@ -191,13 +167,7 @@ export const layer = Layer.effect(
       ),
     )
 
-    const removeIfUnchanged = (input: RemoveInput & { readonly expected: Uint8Array }) => withTargetLock(input.target)(Effect.gen(function* () {
-      const current = yield* fs.readFile(input.target.canonical)
-      if (!sameBytes(current, input.expected)) return yield* new StaleContentError({ path: input.target.canonical })
-      yield* fs.remove(input.target.canonical)
-      return removeResult(input.target, true)
-    }))
-    return Service.of({ create, write, writeTextPreservingBom, writeIfUnchanged, remove, removeIfUnchanged })
+    return Service.of({ create, write, writeTextPreservingBom, writeIfUnchanged, remove })
   }),
 )
 

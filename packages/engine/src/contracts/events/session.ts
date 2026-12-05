@@ -138,14 +138,14 @@ export type Moved = typeof Moved.Type
 export const Prompted = Event.define({
   type: "session.next.prompted",
   ...options,
-  schema: { ...PromptFields, ...LegacyProjectionField, targetRunID: SessionRunState.ID.pipe(Schema.optional) },
+  schema: { ...PromptFields, ...LegacyProjectionField },
 })
 export type Prompted = typeof Prompted.Type
 
 export const PromptAdmitted = Event.define({
   type: "session.next.prompt.admitted",
   ...options,
-  schema: { ...PromptFields, targetRunID: SessionRunState.ID.pipe(Schema.optional) },
+  schema: PromptFields,
 })
 export type PromptAdmitted = typeof PromptAdmitted.Type
 
@@ -536,21 +536,6 @@ export namespace Run {
       ...Base,
       runID: SessionRunState.ID,
       outcome: SessionRunState.Outcome,
-      telemetry: Schema.Struct({
-        modelCalls: NonNegativeInt,
-        inputTokensCumulative: NonNegativeInt,
-        maxContextTokens: NonNegativeInt,
-        editFailures: NonNegativeInt,
-        compactions: NonNegativeInt,
-        // Provider-reported tokens and estimated USD; absent when the provider reports no usage.
-        usage: Schema.Struct({
-          input: Schema.Number,
-          output: Schema.Number,
-          cacheRead: Schema.Number,
-          cacheWrite: Schema.Number,
-          costUsd: Schema.Number.pipe(Schema.optional),
-        }).pipe(Schema.optional),
-      }).pipe(Schema.optional),
     },
   })
   export type Settled = typeof Settled.Type

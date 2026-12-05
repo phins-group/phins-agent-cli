@@ -2,8 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "./fixture/tmpdir"
 
-// The fixture command is a POSIX shell script.
-test.skipIf(process.platform === "win32")("canonical local runtime shares operation ownership and durable projection without provider calls", async () => {
+test("canonical local runtime shares operation ownership and durable projection without provider calls", async () => {
   await using fixture = await tmpdir()
   const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/session-runtime-operations.ts")], {
     cwd: fixture.path,

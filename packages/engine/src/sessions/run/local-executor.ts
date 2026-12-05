@@ -1,8 +1,5 @@
 import { Cause, Context, Effect, Layer, Schema } from "effect"
-import { LocationServiceRegistry, JobLocationServiceRegistry } from "../../runtime/services"
-import { JobContext } from "../../jobs/context"
-import * as JobSessionFence from "../../jobs/session-fence"
-import * as WorkspaceOwnership from "../../execution/workspace-ownership"
+import { LocationServiceRegistry } from "../../runtime/services"
 import { SessionRunCoordinator } from "./coordinator"
 import { SessionRunner } from "./loop"
 import { Session as SessionSchema } from "../../contracts/session/info"
@@ -28,27 +25,18 @@ import * as Subtasks from "./subtasks"
 import * as SessionCommands from "../actions/commands"
 import { Config } from "../../settings/config"
 import * as RunBudget from "./budget"
-import * as Delegation from "../../security/permissions/delegation"
 
 /** Current-process routing for implicit-local Locations. Future remote placement belongs here. */
 export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceRegistry
-    const jobLocations = yield* Effect.serviceOption(JobLocationServiceRegistry)
     const database = yield* Database.Service
     const events = yield* EventBus.Service
-    const shareWorkspace = WorkspaceOwnership.shared()
     // The in-process coordinator is not sufficient during an old/new host
     // overlap. A live process lock prevents both runtimes executing one ID.
     const owned = <A, E>(id: SessionSchema.ID, work: Effect.Effect<A, E>) =>
       Effect.scoped(Effect.gen(function* () {
-        yield* JobSessionFence.assert(database.db, id).pipe(Effect.orDie)
-        if (!(yield* JobContext.Current)) {
-          const session = yield* store.get(id)
-          if (session) yield* shareWorkspace(session.location.directory).pipe(
-            Effect.mapError(() => new SessionRunLifecycle.RunBusy()))
-        }
         yield* Effect.acquireRelease(
           Effect.tryPromise({
             try: (signal) => Flock.acquire(`session-${createHash("sha256").update(id).digest("hex")}`, {
@@ -64,16 +52,11 @@ export const layer = Layer.effectContext(
         const session = yield* store.get(sessionID)
         if (!session)
           return yield* Effect.die(`Session not found: ${sessionID}`)
-        const job = yield* JobContext.Current
-        if (job && jobLocations._tag !== "Some") return yield* Effect.die("Job execution graph is unavailable")
-        const graph = job && jobLocations._tag === "Some"
-          ? jobLocations.value.get(job.mcpTools?.length ? { ...session.location, mcp: true as const } : session.location)
-          : locations.get(session.location)
         return yield* owned(sessionID, SessionRunner.Service.use((runner) =>
           runner.run({ sessionID, force }),
         ).pipe(
           Effect.provideService(Subtasks.Current, subtasks(sessionID)),
-          Effect.provide(graph),
+          Effect.provide(locations.get(session.location)),
           Effect.tapCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.void
@@ -90,8 +73,6 @@ export const layer = Layer.effectContext(
       drain,
       onStop: (sessionID) =>
         Effect.gen(function* () {
-          // Job leaves cannot create persistent process handles; their runner owns cleanup.
-          if (yield* JobSessionFence.binding(database.db, sessionID)) return
           const session = yield* store.get(sessionID)
           if (session) {
             yield* ProcessSessions.Service.use((processes) =>
@@ -103,10 +84,6 @@ export const layer = Layer.effectContext(
     const subtasks = Subtasks.make({ db: database.db, events, store,
       run: (id) => coordinator.exclusive(id, drain(id, false), "local", "caller"),
     })
-    const requirePrimaryExecution = (sessionID: SessionSchema.ID) =>
-      Delegation.isExploreSession(sessionID)
-        ? Effect.die(new SessionInputOrigin.UnavailableError({ sessionID }))
-        : Effect.void
     const operation = (
       sessionID: SessionSchema.ID,
       run: (
@@ -116,8 +93,6 @@ export const layer = Layer.effectContext(
       coordinator.exclusive(
         sessionID,
         owned(sessionID, Effect.gen(function* () {
-          yield* requirePrimaryExecution(sessionID)
-          yield* JobSessionFence.assert(database.db, sessionID, true).pipe(Effect.orDie)
           const session = yield* store.get(sessionID)
           if (!session)
             return yield* Effect.die(`Session not found: ${sessionID}`)
@@ -152,8 +127,6 @@ export const layer = Layer.effectContext(
         yield* coordinator.exclusive(
           target.sessionID,
           owned(target.sessionID, Effect.gen(function* () {
-            yield* requirePrimaryExecution(target.sessionID)
-            yield* JobSessionFence.assert(database.db, target.sessionID, true).pipe(Effect.orDie)
             // This closure belongs to the newly registered coordinator owner,
             // not a run looked up after a failed transport request.
             const interrupt = yield* coordinator.captureInterrupt(
@@ -238,8 +211,6 @@ export const layer = Layer.effectContext(
         ),
       wait: coordinator.wait,
       command: (input) => Effect.gen(function* () {
-        yield* requirePrimaryExecution(input.sessionID)
-        yield* JobSessionFence.assert(database.db, input.sessionID, true).pipe(Effect.orDie)
         const session = yield* store.get(input.sessionID)
         if (!session) return yield* Effect.die("Command session does not exist")
         const budget = yield* Config.Service.use((config) => config.entries()).pipe(

@@ -1,18 +1,6 @@
 {
   "name": "@phins/engine",
-  "version": "0.2.0",
-  "description": "Local AI agent runtime for PHINs Agent, built with TypeScript and powered by Bun.",
-  "keywords": [
-    "ai",
-    "ai-agent",
-    "agent-runtime",
-    "local-runtime",
-    "typescript",
-    "bun",
-    "developer-tools",
-    "phins",
-    "phins-agent"
-  ],
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "license": "Apache-2.0 AND MIT",

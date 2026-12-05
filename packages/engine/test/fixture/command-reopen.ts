@@ -32,10 +32,7 @@ assert.equal(
 )
 const backup = path.join(root, "before-upgrade.db")
 const restored = path.join(root, "restored-separate.db")
-const latest = "20261204000000_routines"
-const receiptBoundary = migrations.findIndex((migration) => migration.id === "20261009151628_session_command_receipt")
-assert.ok(receiptBoundary >= 0, "retain the pre-receipt upgrade fixture")
-const pendingMigrations = migrations.slice(receiptBoundary).map((migration) => migration.id)
+const latest = "20261009151628_session_command_receipt"
 assert.equal(
   migrations.at(-1)?.id,
   latest,
@@ -92,7 +89,7 @@ const checkIntegrity = (db: DB) =>
 const before = await raw(filename, (db) =>
   Effect.gen(function* () {
     yield* db.run(sql`PRAGMA foreign_keys = ON`)
-    yield* DatabaseMigration.applyOnly(db, migrations.slice(0, receiptBoundary))
+    yield* DatabaseMigration.applyOnly(db, migrations.slice(0, -1))
     yield* db.run(sql`INSERT INTO project (id, worktree, time_created, time_updated, sandboxes)
     VALUES ('upgrade-project', ${root}, 1, 1, '[]')`)
     yield* db.run(sql`INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)
@@ -112,23 +109,15 @@ const before = await raw(filename, (db) =>
 )
 const pendingBefore = (await Effect.runPromise(Database.inspect(filename)))
   .pending
-assert.deepEqual(pendingBefore, pendingMigrations)
+assert.deepEqual(pendingBefore, [latest])
 await Effect.runPromise(
   Effect.gen(function* () {
     const { db } = yield* Database.Service
-    const upgraded = yield* snapshot(db)
-    const legacyInputs = before.session_input as Record<string, unknown>[]
-    assert.deepEqual(upgraded, {
-      ...before,
-      session_input: legacyInputs.map((row) => ({ ...row, target_run_id: null })),
-    })
+    assert.deepEqual(yield* snapshot(db), before)
     assert.deepEqual(
       yield* db.all(sql`SELECT * FROM session_command_receipt`),
       [],
     )
-    for (const name of ["permission_profile", "permission_profile_version", "project_profile_default",
-      "permission_job", "permission_grant", "permission_grant_revocation", "job_execution", "job_action", "job_artifact", "job_artifact_payload"])
-      assert.deepEqual(yield* db.all(sql`SELECT * FROM ${sql.identifier(name)}`), [])
     yield* checkIntegrity(db)
   }).pipe(Effect.provide(Database.layerFromPath(filename)), Effect.scoped),
 )
@@ -177,16 +166,6 @@ const preservedTables = [
   "event",
   "migration",
   "session_command_receipt",
-  "permission_profile",
-  "permission_profile_version",
-  "project_profile_default",
-  "permission_job",
-  "permission_grant",
-  "permission_grant_revocation",
-  "job_execution",
-  "job_action",
-  "job_artifact",
-  "job_artifact_payload",
 ]
 const first = await raw(filename, (db) => snapshot(db, preservedTables))
 await runtime(
@@ -230,14 +209,14 @@ await raw(restored, (db) =>
     )
     assert.equal(
       (yield* db.all(sql`SELECT id FROM migration`)).length,
-      receiptBoundary,
+      migrations.length - 1,
     )
     yield* checkIntegrity(db)
   }),
 )
 assert.deepEqual(
   (await Effect.runPromise(Database.inspect(restored))).pending,
-  pendingMigrations,
+  [latest],
 )
 assert.deepEqual(
   await raw(filename, (db) => snapshot(db, preservedTables)),

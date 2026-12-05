@@ -649,49 +649,4 @@ describe("RequestExecutor", () => {
       expect(notices).toBe(0)
     }),
   )
-
-  it.effect("joins a gpt-oss style continuation delta sent under a new index to the started call", () =>
-    Effect.gen(function* () {
-      const model = OpenAIChat.route
-        .with({ endpoint: { baseURL: "https://api.openai.test/v1" } })
-        .model({ id: "openai/gpt-oss-120b" })
-      // Recorded shape from vLLM serving gpt-oss: the last argument fragment arrives as index 1 without id or name.
-      const response = yield* LLMClient.generate(LLM.request({ model, prompt: "List files." })).pipe(
-        Effect.provide(dynamicResponse((input) => Effect.succeed(input.respond(
-          sseEvents(
-            deltaChunk({ tool_calls: [
-              { id: "call_glob", type: "function", index: 0, function: { name: "glob", arguments: "" } },
-              { index: 0, function: { arguments: '{"pattern": "src' } },
-            ] }),
-            deltaChunk({ tool_calls: [{ index: 1, function: { arguments: '/**"}' } }] }, "tool_calls"),
-          ),
-          { headers: { "content-type": "text/event-stream" } },
-        )))),
-      )
-      const calls = response.events.filter((event) => event.type === "tool-call")
-      expect(calls).toHaveLength(1)
-      expect(calls[0]).toMatchObject({ name: "glob", input: { pattern: "src/**" } })
-    }),
-  )
-
-  it.effect("keeps malformed tool arguments as raw text instead of failing the stream", () =>
-    Effect.gen(function* () {
-      const model = OpenAIChat.route
-        .with({ endpoint: { baseURL: "https://api.openai.test/v1" } })
-        .model({ id: "deepseek-chat" })
-      const response = yield* LLMClient.generate(LLM.request({ model, prompt: "Write a file." })).pipe(
-        Effect.provide(dynamicResponse((input) => Effect.succeed(input.respond(
-          sseEvents(
-            deltaChunk({ tool_calls: [{ id: "call_write", type: "function", index: 0, function: { name: "write", arguments: '{"path": "a.md", "content": "unterminated' } }] }),
-            finishChunk("tool_calls"),
-          ),
-          { headers: { "content-type": "text/event-stream" } },
-        )))),
-      )
-      expect(response.events.filter((event) => event.type === "tool-call")).toMatchObject([
-        { name: "write", input: '{"path": "a.md", "content": "unterminated' },
-      ])
-    }),
-  )
 })
-

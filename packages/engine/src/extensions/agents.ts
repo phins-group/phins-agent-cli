@@ -7,13 +7,10 @@ import { AgentRegistry } from "../agents/registry"
 import { AppPaths } from "../runtime/paths"
 import { Location } from "../workspace/location"
 import { PermissionPolicy } from "../security/permissions/service"
-import * as LocalPolicy from "../security/launcher-policy"
-import BUILD_SYSTEM from "./prompts/build.v2.md" with { type: "text" }
-import PHINS_SYSTEM from "./prompts/phins.md" with { type: "text" }
-
-export const generalID = AgentRegistry.ID.make("phins")
 
 const TRUNCATION_GLOB = path.join(AppPaths.directories.data, "tool-output", "*")
+const BUILD_SYSTEM =
+  "You are an AI coding agent. Help the user accomplish software engineering tasks by inspecting the workspace, making targeted changes, and using tools according to the configured permissions."
 
 const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 
@@ -32,14 +29,6 @@ Guidelines:
 - Do not create any files, or run bash commands that modify the user's system state in any way
 
 Complete the user's search request efficiently and report your findings clearly.`
-
-const PROMPT_VERIFIER = `You are an independent verifier. Another agent produced a result; your job is to check it, not to redo or improve it.
-
-- Read the result, the files it cites and the sources or data it was built from.
-- Re-run the provided scripts, tests or queries when they exist and you are permitted to, and compare the output with the claimed figures.
-- Check that every claim is supported by a source, every number matches its computation and every referenced file exists.
-- Do not edit files. Report each check you performed with its outcome (confirmed, contradicted or could not verify) and quote the evidence.
-- End with a one-line verdict: VERIFIED, ISSUES FOUND, or INCONCLUSIVE.`
 
 const PROMPT_COMPACTION = `You are an anchored context summarization assistant for coding sessions.
 
@@ -125,10 +114,6 @@ export const Plugin = define({
       { action: "doom_loop", resource: "*", effect: "ask" },
       { action: "bash", resource: "*", effect: "ask" },
       { action: "formatter", resource: "*", effect: "ask" },
-      // Package downloads run outside the sandbox, so each new package needs the user's approval.
-      { action: "python_env", resource: "*", effect: "ask" },
-      // Only the main `phins` agent drafts routines; approval always stays with the user.
-      { action: "routine", resource: "*", effect: "deny" },
       ...readonlyExternalDirectory,
       { action: "question", resource: "*", effect: "deny" },
       { action: "plan_enter", resource: "*", effect: "deny" },
@@ -151,22 +136,6 @@ export const Plugin = define({
           ]),
         )
       })
-
-      draft.update(generalID, (item) => {
-        item.description =
-          "PHINs Agent. Plans and completes any request: coding, data analysis, business-flow analysis, automation and reports."
-        item.system ??= PHINS_SYSTEM
-        item.mode = "primary"
-        item.permissions.push(
-          ...PermissionPolicy.merge(defaults, [
-            { action: "question", resource: "*", effect: "allow" },
-            { action: "plan_enter", resource: "*", effect: "allow" },
-            { action: "routine", resource: "*", effect: "allow" },
-          ]),
-        )
-      })
-      // Launcher-managed runs (Orbit, reviewed demos) keep `build` unless configured otherwise.
-      if (!LocalPolicy.enabled) draft.default(generalID)
 
       draft.update(AgentRegistry.ID.make("plan"), (item) => {
         item.description = "Plan mode. Disallows all edit tools."
@@ -214,21 +183,6 @@ export const Plugin = define({
             ],
             readonlyExternalDirectory,
           ),
-        )
-      })
-
-      draft.update(AgentRegistry.ID.make("verifier"), (item) => {
-        item.description =
-          "Independent verifier. Use after producing an important result (analysis figures, a report, a code change) to re-check it against its sources, scripts and tests without editing anything. Pass the result, the files it cites and how it was produced."
-        item.system = PROMPT_VERIFIER
-        item.mode = "subagent"
-        item.permissions.push(
-          ...PermissionPolicy.merge(defaults, [
-            { action: "edit", resource: "*", effect: "deny" },
-            { action: "formatter", resource: "*", effect: "deny" },
-            { action: "task", resource: "*", effect: "deny" },
-            { action: "todowrite", resource: "*", effect: "deny" },
-          ]),
         )
       })
 

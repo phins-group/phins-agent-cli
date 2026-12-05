@@ -41,17 +41,9 @@ test("the existing CLI hosts its project without starting Node Service", async (
   try {
     const reader = child.stdout.getReader()
     const ready = await Promise.race([
-      // The JSON ready line can arrive in several chunks, after log lines.
-      (async () => {
-        let text = ""
-        for (;;) {
-          const line = text.split("\n").slice(0, -1).find((entry) => entry.startsWith("{"))
-          if (line) return JSON.parse(line)
-          const { value, done } = await reader.read()
-          if (done) throw new Error(`Host printed no ready line: ${text}`)
-          text += new TextDecoder().decode(value)
-        }
-      })(),
+      reader
+        .read()
+        .then(({ value }) => JSON.parse(new TextDecoder().decode(value))),
       child.exited.then(async (code) => {
         throw new Error(`Host exited ${code}: ${await stderr}`)
       }),

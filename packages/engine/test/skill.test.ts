@@ -41,51 +41,6 @@ description: ${description}
 }
 
 describe("SkillV2", () => {
-  it.live("inspection reports malformed skills and inventories scripts without executing them", () =>
-    Effect.acquireRelease(Effect.promise(() => tmpdir()), (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())).pipe(
-      Effect.flatMap((tmp) => Effect.gen(function* () {
-        const root = path.join(tmp.path, "bad")
-        yield* Effect.promise(async () => {
-          await fs.mkdir(path.join(root, "scripts"), { recursive: true })
-          await fs.writeFile(path.join(root, "SKILL.md"), "---\nname: [\n---\nBad")
-          await fs.writeFile(path.join(root, "scripts", "unsafe.sh"), `touch ${tmp.path}/executed`)
-        })
-        const service = yield* SkillRegistry.Service
-        yield* service.transform((draft) => draft.source({ type: "directory", path: AbsolutePath.make(tmp.path) }))
-        const items = yield* service.inspect!()
-        expect(items).toHaveLength(1)
-        expect(items[0].inspection).toMatchObject({ status: "invalid", executable: false, files: ["SKILL.md", "scripts/unsafe.sh"] })
-        expect(yield* service.list()).toEqual([])
-        expect(yield* Effect.promise(() => fs.access(path.join(tmp.path, "executed")).then(() => true, () => false))).toBe(false)
-      })),
-    ),
-  )
-
-  it.live("cold remote inspection does not fetch and remote failures preserve the active cache", () =>
-    Effect.acquireRelease(Effect.promise(() => tmpdir()), (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())).pipe(
-      Effect.flatMap((tmp) => Effect.gen(function* () {
-        yield* Effect.promise(async () => {
-          await fs.mkdir(path.join(tmp.path, "review"))
-          await write(tmp.path, "review", "Old")
-        })
-        const service = yield* SkillRegistry.Service
-        const source = { type: "url" as const, url: "https://example.test/private/?token=hidden" }
-        urls.set(source.url, [AbsolutePath.make(tmp.path)])
-        pulls = 0
-        yield* service.transform((draft) => draft.source(source))
-        const cold = yield* service.inspect!()
-        expect(pulls).toBe(0)
-        expect(JSON.stringify(cold)).not.toContain("hidden")
-        expect(cold[0].inspection?.sourceID).toBe(SkillRegistry.sourceID(source))
-        const before = yield* service.list()
-        expect(pulls).toBe(1)
-        yield* service.refresh!(SkillRegistry.sourceID(source)).pipe(Effect.flip)
-        expect(yield* service.list()).toEqual(before)
-        yield* service.refresh!("not-configured").pipe(Effect.flip)
-        expect(yield* service.list()).toEqual(before)
-      })),
-    ),
-  )
   it.live("registers sources and resolves later source precedence", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -132,17 +87,6 @@ describe("SkillV2", () => {
               content: "# review",
             },
           ])
-          const inspected = yield* skill.inspect!()
-          const reviews = inspected.filter((item) => item.name === "review")
-          expect(reviews).toHaveLength(2)
-          expect(reviews[0].inspection?.active).toBe(false)
-          expect(reviews[1].inspection?.active).toBe(true)
-          expect(reviews[1].inspection?.shadowed).toBe(1)
-          expect(reviews.map((item) => item.inspection?.priority)).toEqual([1, 2])
-          yield* Effect.promise(() => write(second, "review", "Updated"))
-          expect((yield* skill.list()).find((item) => item.name === "review")?.description).toBe("Second")
-          yield* skill.reload()
-          expect((yield* skill.list()).find((item) => item.name === "review")?.description).toBe("Updated")
         }),
       ),
     ),

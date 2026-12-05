@@ -68,17 +68,8 @@ export class Info extends Schema.Class<Info>("Config.Info")({
     max_turns: PositiveInt.pipe(Schema.optional),
     max_tokens: PositiveInt.pipe(Schema.optional),
     max_duration_ms: PositiveInt.pipe(Schema.optional),
-    max_context_tokens: PositiveInt.pipe(Schema.optional),
-    max_output_tokens_total: PositiveInt.pipe(Schema.optional),
-    max_model_calls: PositiveInt.pipe(Schema.optional),
-    max_cost_usd_estimate: Schema.Number.check(Schema.isGreaterThan(0), Schema.isFinite()).pipe(Schema.optional),
   }).pipe(Schema.optional).annotate({
     description: "Finite safety limits per explicit run, including background and remote execution",
-  }),
-  routines: Schema.Struct({
-    spending_limit_usd: Schema.Number.check(Schema.isGreaterThan(0), Schema.isFinite()).pipe(Schema.optional),
-  }).pipe(Schema.optional).annotate({
-    description: "Routine settings; spending_limit_usd caps automatic spending across every routine (default 15)",
   }),
   watcher: ConfigWatcher.Info.pipe(Schema.optional).annotate({
     description: "Filesystem watcher configuration",
@@ -120,7 +111,6 @@ export class Info extends Schema.Class<Info>("Config.Info")({
 export class Document extends Schema.Class<Document>("Config.Document")({
   type: Schema.Literal("document"),
   path: Schema.String.pipe(Schema.optional),
-  source: Schema.Literal("explicit").pipe(Schema.optional),
   info: Info,
 }) {}
 
@@ -222,7 +212,7 @@ export const layer = Layer.effect(
       const explicit = yield* loadFile(filepath).pipe(Effect.orDie)
       if (!explicit)
         return yield* Effect.die(new Error(`Invalid or missing PHINS_CONFIG: ${filepath}`))
-      configs.push(new Document({ ...explicit, source: "explicit" }))
+      configs.push(explicit)
     }
     // Rules use the opposite order so a user-global rule can override a
     // repository rule. Statement order inside each file stays unchanged.

@@ -2,7 +2,7 @@ import { InputRenderable, ScrollBoxRenderable, TextAttributes } from "@opentui/c
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import * as fuzzysort from "fuzzysort"
-import { modelPriority, recommendedModel, type ModelChoice } from "../../shared/model-info"
+import { modelPriority, preferredNebiusModel, type ModelChoice } from "../../shared/model-info"
 import type { SelectedModel } from "../../shared/provider-setup"
 import { useTuiConfig } from "../config/settings"
 import { formatKeyBindings, useBindings, useKeymapSelector } from "../state/keymap"
@@ -39,16 +39,17 @@ export function modelGroup(option: ModelChoice) {
   const namespace = option.value.modelID.includes("/") ? option.value.modelID.split("/")[0]!.toLowerCase() : ""
   const family = families[namespace]
   const priority = modelPriority(option.value)
-  const title = priority === 0 ? "Recommended · Nebius"
-    : priority === 1 ? "Other models · Nebius" : option.providerName
+  const title = priority === 0 ? "NVIDIA Nemotron · Nebius"
+    : priority === 1 ? "Other NVIDIA · Nebius"
+    : priority === 2 ? "Other models · Nebius" : option.providerName
   return {
     id: `group:${JSON.stringify([option.value.providerID, priority])}`,
     title,
-    shortTitle: priority === 0 ? "Recommended" : title,
+    shortTitle: priority === 0 ? "Nemotron · Nebius" : title,
     badge: family?.title ?? (namespace ? option.value.modelID.split("/")[0]! : option.providerName),
-    color: priority === 0 ? "success" as const : "info" as const,
+    color: priority < 2 ? "success" as const : "info" as const,
     badgeColor: family?.color ?? "secondary" as const,
-    collapsed: priority >= 1,
+    collapsed: priority >= 2,
   }
 }
 
@@ -59,7 +60,7 @@ export function ModelSelect(props: ModelSelectProps) {
   const dimensions = useTerminalDimensions()
   const [query, setQuery] = createSignal("")
   const [collapsed, setCollapsed] = createSignal(new Map<string, boolean>())
-  const initial = props.initial ?? props.current ?? recommendedModel(props.options)?.value
+  const initial = props.initial ?? props.current ?? preferredNebiusModel(props.options)?.value
     ?? [...props.options].sort((a, b) => modelPriority(a.value) - modelPriority(b.value))[0]?.value
   const [active, setActive] = createSignal(initial ? modelKey(initial) : "")
   let input: InputRenderable | undefined
@@ -77,10 +78,11 @@ export function ModelSelect(props: ModelSelectProps) {
     return theme[color]
   }
   const search = () => query().trim()
+  const hasNebius = () => props.options.some((option) => option.value.providerID === "nebius")
   const priority = (a: ModelChoice, b: ModelChoice) => modelPriority(a.value) - modelPriority(b.value)
     || Number(!!b.recommended) - Number(!!a.recommended)
   const ordered = createMemo(() => {
-    const preferred = recommendedModel(props.options)
+    const preferred = preferredNebiusModel(props.options)
     return props.options.map((option) => ({ ...option, recommended: option === preferred }))
       .sort(priority)
   })
@@ -247,7 +249,9 @@ export function ModelSelect(props: ModelSelectProps) {
         <text fg={theme.text} attributes={TextAttributes.BOLD}><span style={{ fg: theme.primary }}>◇ </span>Select model</text>
         <text fg={theme.textMuted} onMouseUp={props.onCancel}>{compact() ? "ESC" : "ESC to close"}</text>
       </box>
-      <text fg={theme.textMuted} wrapMode="none" truncate>{props.subtitle ?? "Choose the model for your session"}</text>
+      <text fg={theme.textMuted} wrapMode="none" truncate>{props.subtitle ?? (hasNebius()
+        ? compact() ? "Nebius × NVIDIA" : "Nebius Token Factory · NVIDIA Nemotron"
+        : "Choose the model for your session")}</text>
     </box>
     <box marginLeft={2} marginRight={2} marginTop={short() ? 0 : 1} marginBottom={1} border borderColor={theme.primary} height={3} flexDirection="row" paddingLeft={1} paddingRight={1} gap={1}>
       <text fg={theme.primary}>⌕</text>
@@ -259,7 +263,7 @@ export function ModelSelect(props: ModelSelectProps) {
           onCleanup(() => clearTimeout(timer))
         }}
         onInput={filter} onMouseUp={() => input?.focus()}
-        placeholder="Search models..."
+        placeholder={compact() || !hasNebius() ? "Search models..." : "Search models... (e.g. Nemotron, NVIDIA, Nebius)"}
         placeholderColor={theme.textMuted} textColor={theme.text} focusedTextColor={theme.text}
         backgroundColor={theme.backgroundPanel} focusedBackgroundColor={theme.backgroundPanel} cursorColor={theme.primary}
       />

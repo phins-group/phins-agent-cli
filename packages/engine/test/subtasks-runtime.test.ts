@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "./fixture/tmpdir"
 
-test("native delegation and parallel Explore retain history, permissions, Stop and shared budget", async () => {
+test("native foreground delegation retains history, parent permissions, Stop and budget", async () => {
   await using fixture = await tmpdir()
   const child = Bun.spawn(
     [
@@ -27,7 +27,7 @@ test("native delegation and parallel Explore retain history, permissions, Stop a
       stderr: "pipe",
     },
   )
-  const watchdog = setTimeout(() => child.kill(), 90000)
+  const watchdog = setTimeout(() => child.kill(), 30000)
   try {
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
@@ -38,9 +38,6 @@ test("native delegation and parallel Explore retain history, permissions, Stop a
     expect(stdout).toContain(
       "subtasks: canonical history, permission ceiling, Stop and shared budget passed",
     )
-    const metric = stdout.split("\n").find(line => line.startsWith('{"fixture":"independent-searches"'))
-    expect(metric).toBeDefined()
-    console.log(metric)
   } finally {
     clearTimeout(watchdog)
     if (child.exitCode === null) {
@@ -48,4 +45,4 @@ test("native delegation and parallel Explore retain history, permissions, Stop a
       await child.exited
     }
   }
-}, 95000)
+}, 35000)

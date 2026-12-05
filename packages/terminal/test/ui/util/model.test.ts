@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { modelPriority, parseModelReference, recommendedModel, type ModelChoice } from "../../../src/shared/model-info"
+import { modelPriority, parseModelReference, preferredNebiusModel, type ModelChoice } from "../../../src/shared/model-info"
 
 describe("util.model", () => {
   test("splits provider from a nested model identifier", () => {
@@ -7,23 +7,24 @@ describe("util.model", () => {
     expect(parseModelReference("invalid")).toEqual({ providerID: "invalid", modelID: "" })
   })
 
-  test("ranks preset-listed Nebius models before other Nebius models and other providers", () => {
-    const values = ["custom/own-model", "nebius/Qwen/Qwen3", "nebius/MiniMaxAI/MiniMax-M3"].map(parseModelReference)
+  test("prioritizes Nemotron on Nebius before other NVIDIA, Nebius and other providers", () => {
+    const values = ["custom/own-model", "nebius/Qwen/Qwen3", "nebius/nvidia/other-model", "nebius/nvidia/nemotron-3-super"]
+      .map(parseModelReference)
     expect([...values].sort((a, b) => modelPriority(a) - modelPriority(b))).toEqual(values.toReversed())
-    expect(modelPriority({ providerID: "custom", modelID: "MiniMaxAI/MiniMax-M3" })).toBe(2)
+    expect(modelPriority({ providerID: "custom", modelID: "nvidia/nemotron-3-super" })).toBe(3)
   })
 
-  test("recommends the preset default, then other preset models in preset order, only with tools", () => {
+  test("recommends only supplied tool-capable Nebius Nemotron models and prefers the preset", () => {
     const choice = (id: string, providerID = "nebius", supportsTools = true): ModelChoice => ({
       title: id, value: { providerID, modelID: id }, providerName: providerID, supportsTools,
     })
-    const minimax = choice("MiniMaxAI/MiniMax-M3")
-    const deepseek = choice("deepseek-ai/DeepSeek-V4.1-Flash-1017")
-    const gptOss = choice("openai/gpt-oss-120b")
-    expect(recommendedModel([deepseek, minimax])).toBe(minimax)
-    expect(recommendedModel([gptOss, deepseek, { ...minimax, supportsTools: false }])).toBe(deepseek)
-    expect(recommendedModel([choice(minimax.value.modelID, "other"), choice("Qwen/Qwen3")])).toBeUndefined()
-    expect(recommendedModel([{ ...minimax, supportsTools: undefined }])).toBeUndefined()
-    expect(recommendedModel([])).toBeUndefined()
+    const nano = choice("nvidia/nemotron-3-nano-30b-a3b")
+    const superModel = choice("nvidia/nemotron-3-super-120b-a12b")
+    const unavailable = { ...superModel, supportsTools: false }
+    expect(preferredNebiusModel([nano, superModel])).toBe(superModel)
+    expect(preferredNebiusModel([unavailable, nano])).toBe(nano)
+    expect(preferredNebiusModel([unavailable, choice(superModel.value.modelID, "other"), choice("Qwen/Qwen3")])).toBeUndefined()
+    expect(preferredNebiusModel([{ ...superModel, supportsTools: undefined }])).toBeUndefined()
+    expect(preferredNebiusModel([])).toBeUndefined()
   })
 })

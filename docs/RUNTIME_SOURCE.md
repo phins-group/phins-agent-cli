@@ -1,6 +1,6 @@
 # Binary licenses and runtime source
 
-The `v0.1.0` preview includes a Bun **1.3.12** runtime and third-party
+The `v0.1.0` hackathon preview includes a Bun **1.3.12** runtime and third-party
 native/WASM libraries. PHINs' Apache-2.0 license applies to PHINs contributions;
 it does not replace inherited MIT or dependency licenses. Keep `LICENSE`,
 `NOTICE`, `DEPENDENCIES.json`, `dependencies/` and `runtime-notices/` with the
@@ -20,7 +20,7 @@ provides these optional assets in addition to the five runnable archives:
   license and attribution texts. The same collection accompanies each binary.
 - `SHA256SUMS`: checksums for the release assets.
 
-Users do **not** need the source or notice-only downloads to run the binary.
+Judges do **not** need the source or notice-only downloads to run the binary.
 The [source index](../notices/runtime-sources.json) records source revisions,
 original URLs, checksums and collection scope. No model weights, API key or
 commercial PHINs code are included.
@@ -72,7 +72,7 @@ pnpm install --frozen-lockfile --ignore-scripts
 ```
 
 This is a source/relinking route for maintainers, not an installation step for
-users. The published application was compiled with the official Bun runtime;
+judges. The published application was compiled with the official Bun runtime;
 **a complete modified-runtime rebuild/relink has not been executed in this
 validation**. No byte-identical compiler reproduction is claimed.
 

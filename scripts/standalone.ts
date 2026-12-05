@@ -3,13 +3,6 @@ import os from "node:os"
 import path from "node:path"
 import { mkdir } from "node:fs/promises"
 
-declare const PHINS_BUILD_PROVENANCE: { version: string; sourceCommit: string | null; dirty: boolean } | undefined
-
-if (process.argv.slice(2).join(" ") === "--version --json" && typeof PHINS_BUILD_PROVENANCE !== "undefined") {
-  console.log(JSON.stringify(PHINS_BUILD_PROVENANCE))
-  process.exit(0)
-}
-
 const home = path.resolve(process.env.PHINS_TEST_HOME
   ?? process.env.PHINS_LOCAL_HOME ?? path.join(os.homedir(), ".phins-agent-cli"))
 await mkdir(home, { recursive: true, mode: 0o700 })

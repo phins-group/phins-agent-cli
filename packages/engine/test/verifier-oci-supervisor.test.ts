@@ -12,9 +12,6 @@ import { VerifierRegistry } from "../src/verification/registry"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
-// POSIX only: the OCI verifier runs on macOS and Linux.
-const posixOnly = process.platform === "win32"
-
 const containerID = VerifierOciLease.ContainerID.make("d".repeat(64))
 const leaseID = VerifierOciLease.LeaseID.make("1".repeat(32))
 const digest = `sha256:${"a".repeat(64)}`
@@ -133,7 +130,7 @@ const prepareExpired = (global: AppPaths.Interface) => {
   })
 }
 
-describe.skipIf(posixOnly)("VerifierOciSupervisor", () => {
+describe("VerifierOciSupervisor", () => {
   it.effect("one-shot reconciliation fails closed when the OCI runtime is unavailable", () =>
     withLedger((global) =>
       Effect.gen(function* () {

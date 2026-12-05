@@ -250,13 +250,22 @@ export function Session() {
     })
   })
 
-  let observedAgent: { sessionID: string; agent?: string } | undefined
-  event.on("session.updated", ({ properties }) => {
-    const { id: sessionID, agent } = properties.info
-    if (route.sessionID !== sessionID) return
-    if (agent && observedAgent?.sessionID === sessionID && observedAgent.agent !== agent)
-      local.agent.set(agent)
-    observedAgent = { sessionID, agent }
+  let lastSwitch: string | undefined = undefined
+  event.on("message.part.updated", (evt) => {
+    if (!route.sessionID) return
+    const part = evt.properties.part
+    if (part.type !== "tool") return
+    if (part.sessionID !== route.sessionID) return
+    if (part.state.status !== "completed") return
+    if (part.id === lastSwitch) return
+
+    if (part.tool === "plan_exit") {
+      local.agent.set("build")
+      lastSwitch = part.id
+    } else if (part.tool === "plan_enter") {
+      local.agent.set("plan")
+      lastSwitch = part.id
+    }
   })
 
   let seeded = false

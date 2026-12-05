@@ -8,12 +8,9 @@ import { AppPaths } from "../runtime/paths"
 import { Session as SessionSchema } from "../contracts/session/info"
 import * as Identifier from "../contracts/identifier"
 import type { ToolOutput } from "../inference/api"
-import * as LocalPolicy from "../security/launcher-policy"
 
 export const MAX_LINES = 2_000
-// Smaller results keep context and cost down; the full output stays readable from the saved file.
-// Launcher-managed runs (Orbit) keep 50 KiB: their sandbox cannot read the saved file outside the project.
-export const MAX_BYTES = (LocalPolicy.enabled ? 50 : 20) * 1024
+export const MAX_BYTES = 50 * 1024
 export const RETENTION = Duration.days(7)
 
 export const MANAGED_DIRECTORY = "tool-output"

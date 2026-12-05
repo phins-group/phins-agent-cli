@@ -85,8 +85,7 @@ input.on("line", (line) => {
       return
     }
     const text =
-      name === "env" ? `${process.env.FIXTURE_ENV}|${Object.keys(process.env).join(",")}`
-      : name === "notes"
+      name === "notes"
         ? fs.readFileSync(path.join(process.cwd(), "notes.md"), "utf8")
         : (request.params.arguments?.text ?? "fixture result")
     return send({

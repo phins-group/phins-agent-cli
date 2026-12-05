@@ -2,12 +2,13 @@
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
 //
-// The default `"auto"` shape uses Anthropic's four breakpoints: the last tool
-// definition, the last system part, the latest user message and the final
-// message ("rolling"). Tool results use the `tool` role, so a breakpoint only on
-// the latest user message would leave the growing assistant/tool tail of a
-// tool-use loop uncached on every call. The rolling breakpoint writes each new
-// tail once and reads it back on the next call.
+// The default `"auto"` shape places one breakpoint at the last tool definition,
+// one at the last system part, and one at the latest user message. This
+// matches what production agent harnesses (LangChain's caching middleware,
+// kern-ai's 10x cost-reduction playbook) converge on for tool-use loops: the
+// latest user message stays put while a single turn explodes into many
+// assistant/tool round-trips, so caching at that boundary lets every
+// intra-turn API call hit the prefix.
 //
 // Manual `cache: CacheHint` placements on individual parts are preserved —
 // this function only fills gaps the caller left empty.
@@ -17,7 +18,7 @@ import { LLMRequest, Message, ToolDefinition, type ContentPart } from "./schema/
 const AUTO: CachePolicyObject = {
   tools: true,
   system: true,
-  messages: "rolling",
+  messages: "latest-user-message",
 }
 
 const NONE: CachePolicyObject = {}
@@ -26,7 +27,7 @@ const NONE: CachePolicyObject = {}
 //   - undefined   → "auto" — caching is on by default. The math favors it:
 //                   Anthropic 5m-cache write is 1.25x base, read is 0.1x,
 //                   so a single reuse within 5 minutes already wins.
-//   - "auto"      → tools + system + latest user msg + final message.
+//   - "auto"      → tools + system + latest user msg.
 //   - "none"      → no auto placement; manual `CacheHint`s still flow.
 //   - object form → exactly what the caller asked for.
 const resolve = (policy: CachePolicy | undefined): CachePolicyObject => {
@@ -88,8 +89,6 @@ const markMessages = (
 ): ReadonlyArray<Message> => {
   if (messages.length === 0) return messages
   if (strategy === "latest-user-message") return markMessageAt(messages, lastIndexOfRole(messages, "user"), hint)
-  if (strategy === "rolling")
-    return markMessageAt(markMessageAt(messages, lastIndexOfRole(messages, "user"), hint), messages.length - 1, hint)
   if (strategy === "latest-assistant") return markMessageAt(messages, lastIndexOfRole(messages, "assistant"), hint)
   const start = Math.max(0, messages.length - strategy.tail)
   let next = messages

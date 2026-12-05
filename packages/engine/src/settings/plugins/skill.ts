@@ -19,24 +19,21 @@ export const Plugin = define({
       Effect.fn(function* (draft) {
         const entries = yield* config.entries()
         const directories = entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))
-        const items = entries.flatMap((entry) => entry.type === "document" ? (entry.info.skills ?? []).map((item) => ({ item, configuredBy: entry.path })) : [])
+        const items = entries.flatMap((entry) => (entry.type === "document" ? (entry.info.skills ?? []) : []))
         for (const directory of directories) {
-          const provenance = { scope: path.resolve(directory) === path.resolve(global.config) ? "personal" as const : "project" as const }
           draft.source(
-            SkillRegistry.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skill")), provenance }),
+            SkillRegistry.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skill")) }),
           )
           draft.source(
             SkillRegistry.DirectorySource.make({
               type: "directory",
               path: AbsolutePath.make(path.join(directory, "skills")),
-              provenance,
             }),
           )
         }
-        for (const { item, configuredBy } of items) {
-          const provenance = { scope: "configured" as const, configuredBy }
+        for (const item of items) {
           if (URL.canParse(item) && /^(https?:)$/.test(new URL(item).protocol)) {
-            draft.source(SkillRegistry.UrlSource.make({ type: "url", url: item, provenance }))
+            draft.source(SkillRegistry.UrlSource.make({ type: "url", url: item }))
             continue
           }
           const expanded = item.startsWith("~/") ? path.join(global.home, item.slice(2)) : item
@@ -44,7 +41,6 @@ export const Plugin = define({
             SkillRegistry.DirectorySource.make({
               type: "directory",
               path: AbsolutePath.make(path.isAbsolute(expanded) ? expanded : path.join(location.directory, expanded)),
-              provenance,
             }),
           )
         }

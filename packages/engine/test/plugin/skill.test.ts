@@ -30,26 +30,4 @@ describe("SkillPlugin.Plugin", () => {
       )
     }),
   )
-
-  it.effect("registers the general task skills without their frontmatter", () =>
-    Effect.gen(function* () {
-      const skill = yield* SkillRegistry.Service
-      yield* SkillPlugin.Plugin.effect(host({ skill: { ...skill, reload: skill.reload } }))
-
-      const skills = yield* skill.list()
-      expect(skills.map((item) => item.name).sort()).toEqual([
-        "automation-design",
-        "business-flow-analysis",
-        "connect-service",
-        "customize-phins",
-        "data-analysis",
-        "report-writing",
-        "skill-authoring",
-      ])
-      const data = skills.find((item) => item.name === "data-analysis")
-      expect(data?.description).toContain("reproducible script")
-      expect(data?.content.startsWith("---")).toBe(false)
-      expect(data?.content).toContain("## Procedure")
-    }),
-  )
 })

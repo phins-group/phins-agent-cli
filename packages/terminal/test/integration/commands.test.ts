@@ -35,7 +35,7 @@ test("CLI help exposes setup, uninstall, ask and resume but keeps its execution 
   }
 })
 
-test.skipIf(process.platform === "win32")("TUI orders supported commands consistently and rejects removed actions without inference", async () => {
+test.skipIf(process.platform === "win32")("TUI orders seven commands consistently and rejects removed actions without inference", async () => {
   const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "phins-command-menu-")))
   let modelCalls = 0
   let catalogReads = 0
@@ -102,19 +102,18 @@ test.skipIf(process.platform === "win32")("TUI orders supported commands consist
     const redraw = async () => {
       await Bun.sleep(100)
       screen = ""
-      terminal.terminal!.resize(++width, 60)
+      terminal.terminal!.resize(++width, 50)
     }
     await shown("LOCAL_TRANSCRIPT_EVIDENCE")
     send("\u0010") // Ctrl+P, global palette
     await shown("Commands")
     await Bun.sleep(100)
     screen = ""
-    terminal.terminal!.resize(121, 60)
+    terminal.terminal!.resize(121, 50)
     await shown("/compact")
     await shown("/setup")
-    await shown("/jobs")
     const names = [...new Set(stripAnsi(screen).match(/(?<!\w)\/[a-z][a-z-]*(?=\s)/g))]
-    expect(names).toEqual(["/models", "/new", "/sessions", "/compact", "/setup", "/help", "/exit", "/skills", "/profile", "/job", "/jobs"])
+    expect(names).toEqual(["/models", "/new", "/sessions", "/compact", "/setup", "/help", "/exit"])
     expect(screen).not.toContain("OC |")
     if (process.env.PHINS_COMMAND_CAPTURE) {
       await mkdir(process.env.PHINS_COMMAND_CAPTURE, { recursive: true })
@@ -128,14 +127,7 @@ test.skipIf(process.platform === "win32")("TUI orders supported commands consist
     await redraw()
     await shown("/exit")
     const completionNames = [...new Set(stripAnsi(screen).match(/(?<!\w)\/[a-z][a-z-]*(?=\s)/g))]
-    // Autocomplete intentionally displays at most ten matches. The full palette
-    // includes the newly added /skills command and remains scrollable.
-    expect(completionNames).toEqual(names.slice(0, 10))
-    send("\u0003")
-    await Bun.sleep(100)
-    screen = ""
-    send("/jobs")
-    await shown("/jobs")
+    expect(completionNames).toEqual(names)
     send("\u0003")
     await Bun.sleep(100)
     const retiredCommands = ["undo", "redo", "diff", "export", "agents", "providers", "background", "connect", "init", "review"]

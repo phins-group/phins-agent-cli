@@ -4,8 +4,7 @@
  * @module
  */
 import { Database } from "../../../storage/database"
-import { LocationServiceRegistry, JobLocationServiceRegistry } from "../../../runtime/services"
-import * as JobSessionFence from "../../../jobs/session-fence"
+import { LocationServiceRegistry } from "../../../runtime/services"
 import { Location } from "../../../workspace/location"
 import { AbsolutePath } from "../../../shared/schema"
 import { SessionManager } from "../../../sessions/service"
@@ -32,7 +31,6 @@ export const sessionLocationLayer = Layer.effect(
   Effect.gen(function* () {
     const { db } = yield* Database.Service
     const locations = yield* LocationServiceRegistry
-    const jobs = yield* JobLocationServiceRegistry
 
     return SessionLocationMiddleware.of((effect) =>
       Effect.gen(function* () {
@@ -58,10 +56,9 @@ export const sessionLocationLayer = Layer.effect(
             message: `Session not found: ${sessionID}`,
           })
 
-        const registry = (yield* JobSessionFence.binding(db, sessionID)) ? jobs : locations
         return yield* effect.pipe(
           Effect.provide(
-            registry.get(
+            locations.get(
               Location.Ref.make({
                 directory: AbsolutePath.make(row.directory),
                 workspaceID: row.workspaceID ? WorkspaceIdentity.ID.make(row.workspaceID) : undefined,

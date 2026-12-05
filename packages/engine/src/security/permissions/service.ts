@@ -17,7 +17,6 @@ import { Wildcard } from "../../shared/wildcard"
 import { PermissionSaved } from "./saved"
 import { PermissionOrigin } from "./origin"
 import * as Delegation from "./delegation"
-import { JobContext } from "../../jobs/context"
 
 export { Effect, Rule, Ruleset } from "../../contracts/security/permission"
 const missingAgentPermissions: Permission.Ruleset = [
@@ -241,9 +240,7 @@ export const layer = Layer.effect(
           : "allow"
       const ceiling = yield* Delegation.Current
       if (ceiling) {
-        if (ceiling.sessionID !== input.sessionID ||
-          (ceiling.explore && !Delegation.isExploreTool(input.action)) ||
-          !(yield* ceiling.valid))
+        if (ceiling.sessionID !== input.sessionID || !(yield* ceiling.valid))
           return { effect: "deny" as const, rules: originDenied(input) }
         const inherited = input.resources.map((resource) =>
           evaluate(input.action, resource, [...ceiling.rules]).effect)
@@ -311,11 +308,6 @@ export const layer = Layer.effect(
     ) {
       const origin = yield* PermissionOrigin.capture
       const result = yield* evaluateInput(input, origin)
-      const job = yield* JobContext.Current
-      if (job) {
-        yield* job.authorize(input, result.effect)
-        return { id: input.id ?? ID.create(), effect: "allow" as const }
-      }
       const value = request(input)
       if (result.effect === "ask") yield* create(value, input.agent, origin)
       return { id: value.id, effect: result.effect }
@@ -329,8 +321,6 @@ export const layer = Layer.effect(
             const result = yield* origin.length
               ? restore(evaluateInput(input, origin))
               : evaluateInput(input, origin)
-            const job = yield* JobContext.Current
-            if (job) return yield* restore(job.authorize(input, result.effect))
             if (result.effect === "deny") {
               return yield* new DeniedError({
                 rules: relevant(input, result.rules),

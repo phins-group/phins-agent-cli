@@ -66,7 +66,7 @@ jobs:
           & $script
           & $script
           "INSTALL_LOCALAPPDATA=$env:LOCALAPPDATA" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "INSTALLED_BINARY=$env:LOCALAPPDATA/PHINsAgent/phins-0.2.0-local-windows-x64/phins.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "INSTALLED_BINARY=$env:LOCALAPPDATA/PHINsAgent/phins-0.1.2-local-windows-x64/phins.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Check PowerShell 7 onboarding
         if: runner.os == 'Windows'
         shell: pwsh
@@ -92,6 +92,16 @@ jobs:
       - name: Verify the actual installed binary
         shell: bash
         run: python scripts/smoke-binary.py "$INSTALLED_BINARY"
+      - name: Reproduce the bundled historical baseline
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          bundle = pathlib.Path(os.environ['INSTALLED_BINARY']).resolve().parent
+          subprocess.run(['node', 'scripts/demo.mjs', 'prepare'], cwd=bundle, check=True)
+          result = subprocess.run(['node', 'scripts/demo.mjs', 'test'], cwd=bundle, text=True, capture_output=True)
+          print(result.stdout)
+          assert result.returncode == 1
+          assert all(value in result.stdout for value in ('# tests 27', '# pass 22', '# fail 5'))
       - name: Verify confirmed uninstall with the installed executable
         shell: bash
         run: python scripts/smoke-uninstall.py "$INSTALLED_BINARY"

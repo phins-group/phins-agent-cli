@@ -99,24 +99,6 @@ describe("ReadToolFileSystem", () => {
     }),
   )
 
-  it.effect("bounds a UTF-8 page by bytes and continues without skipping a line", () =>
-    Effect.gen(function* () {
-      const { fs, files, directory } = yield* fixture
-      const file = path.join(directory, "unicode.txt")
-      const line = "é".repeat(1800)
-      const content = `${line}\n${line}\n${line}\n`
-      yield* files.writeFileString(file, content)
-
-      const full = yield* ReadToolFileSystem.read(fs, file, "unicode.txt")
-      expect(full).toMatchObject({ encoding: "utf8", content })
-
-      const first = yield* ReadToolFileSystem.read(fs, file, "unicode.txt", { maxBytes: 8192 })
-      expect(first).toMatchObject({ type: "text-page", content: `${line}\n${line}`, next: 3, truncated: true })
-      const next = yield* ReadToolFileSystem.read(fs, file, "unicode.txt", { offset: 3, maxBytes: 8192 })
-      expect(next).toMatchObject({ type: "text-page", content: line, truncated: false })
-    }),
-  )
-
   it.effect("preserves the media ingestion limit message", () =>
     Effect.gen(function* () {
       const { fs, files, directory } = yield* fixture

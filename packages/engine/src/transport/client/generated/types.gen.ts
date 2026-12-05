@@ -1293,7 +1293,6 @@ export type GlobalEvent = {
             | SessionRunOutcomeIdle
             | SessionRunOutcomeInterrupted
             | SessionRunOutcomeTerminalFailure;
-          telemetry?: SessionRunTelemetry;
         };
       }
     | {
@@ -3818,13 +3817,9 @@ export type SessionRunOutcomeInterrupted = {
   type: "interrupted";
 };
 
-export type SessionRunFailure = SessionErrorUnknown & {
-  code?: "time-limit" | "token-limit" | "turn-limit" | "context-limit" | "checks-incomplete" | "context-overflow" | "checks-failed" | "edit-blocked" | "provider-error" | "policy-denied" | "runtime-error";
-};
-
 export type SessionRunOutcomeTerminalFailure = {
   type: "terminal-failure";
-  error: SessionRunFailure;
+  error: SessionErrorUnknown;
 };
 
 export type FileDiff = {
@@ -4623,7 +4618,6 @@ export type SyncEventSessionNextRunSettled = {
         | SessionRunOutcomeIdle
         | SessionRunOutcomeInterrupted
         | SessionRunOutcomeTerminalFailure;
-      telemetry?: SessionRunTelemetry;
     };
   };
 };
@@ -4973,7 +4967,7 @@ export type SessionRunStateTerminalFailure = {
   runID: string;
   inputID?: string;
   status: "terminal-failure";
-  error: SessionRunFailure;
+  error: SessionErrorUnknown;
   time: {
     started: number;
     settled: number;
@@ -4989,7 +4983,6 @@ export type SessionInputAdmitted = {
   timeCreated: number;
   promotedSeq?: number;
   origin?: SessionInputOriginOrigin;
-  targetRunID?: string;
 };
 
 export type ModelV2Info = {
@@ -6209,7 +6202,6 @@ export type V2EventSessionNextRunSettled = {
       | SessionRunOutcomeIdle
       | SessionRunOutcomeInterrupted
       | SessionRunOutcomeTerminalFailure;
-    telemetry?: SessionRunTelemetry;
   };
 };
 
@@ -7851,14 +7843,6 @@ export type EventSessionNextRunRetried = {
   };
 };
 
-export type SessionRunTelemetry = {
-  modelCalls: number;
-  inputTokensCumulative: number;
-  maxContextTokens: number;
-  editFailures: number;
-  compactions: number;
-};
-
 export type EventSessionNextRunSettled = {
   id: string;
   type: "session.next.run.settled";
@@ -7870,7 +7854,6 @@ export type EventSessionNextRunSettled = {
       | SessionRunOutcomeIdle
       | SessionRunOutcomeInterrupted
       | SessionRunOutcomeTerminalFailure;
-    telemetry?: SessionRunTelemetry;
   };
 };
 
@@ -13112,7 +13095,6 @@ export type V2SessionSnapshotData = {
   query?: {
     limit?: number;
     generation?: string;
-    view?: "activity";
   };
   url: "/api/session/{sessionID}/snapshot";
 };
@@ -13455,7 +13437,6 @@ export type V2SessionPromptData = {
     prompt: Prompt;
     delivery?: "steer" | "queue";
     resume?: boolean;
-    targetRunID?: string;
   };
   path: {
     sessionID: string | string;
@@ -13721,10 +13702,6 @@ export type V2SessionSkillData = {
   body: {
     id?: string;
     skill: string;
-    selection?: {
-      sourceID: string;
-      fingerprint: string;
-    };
     resume?: boolean;
   };
   path: {

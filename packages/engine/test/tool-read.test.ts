@@ -210,19 +210,6 @@ describe("ReadTool", () => {
     }),
   )
 
-  it.effect("returns a relative path escaping the project to the model instead of ending the run", () =>
-    Effect.gen(function* () {
-      const registry = yield* ToolRegistry.Service
-      expect(
-        yield* executeTool(registry, {
-          sessionID, ...toolIdentity,
-          call: { type: "tool-call", id: "call-relative-escape", name: "read", input: { path: "../private/credentials.txt" } },
-        }),
-      ).toMatchObject({ type: "error" })
-      expect(readCalls).toEqual([])
-    }),
-  )
-
   it.effect("requires external approval followed by canonical read approval", () =>
     Effect.gen(function* () {
       const registry = yield* ToolRegistry.Service

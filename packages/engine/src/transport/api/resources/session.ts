@@ -24,7 +24,6 @@ import {
   UnknownError,
 } from "../errors"
 import { Agent } from "../../../contracts/agents/agent"
-import { Skill } from "../../../contracts/agents/skill"
 import { Model } from "../../../contracts/inference/model"
 import { Location } from "../../../contracts/workspace/location"
 import { Revert } from "../../../contracts/session/revert"
@@ -172,7 +171,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         query: Schema.Struct({
           limit: SessionMessagesQuery.fields.limit,
           generation: Schema.String.pipe(Schema.optional),
-          view: Schema.Literal("activity").pipe(Schema.optional),
         }),
         success: SessionSnapshotResponse,
         error: [SessionNotFoundError, InvalidRequestError, ConflictError, UnknownError],
@@ -183,7 +181,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
             identifier: "v2.session.snapshot",
             summary: "Read a consistent durable session snapshot",
             description:
-              "Read session info, newest messages, persisted run state and event head in one transaction. Use after to watch subsequent durable events. The optional activity view bounds displayed tool output and omits attachments. Optional generation fences a registered local service. Persisted run state does not prove a live execution owner.",
+              "Read session info, newest messages (default 20, maximum 200), persisted run state and event head in one transaction. Use after to watch subsequent durable events; messages.cursor.next reads older history through the message route. Optional generation fences a registered local service. Excludes token deltas, unpromoted inputs and ephemeral permission/question requests. Persisted run state does not prove a live execution owner.",
           }),
         ),
     )
@@ -245,7 +243,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ agent: Agent.ID }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, ServiceUnavailableError],
+        error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
@@ -261,7 +259,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ model: Model.Ref }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, ServiceUnavailableError],
+        error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
@@ -290,7 +288,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           prompt: Prompt,
           delivery: SessionInput.Delivery.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
-          targetRunID: SessionRunState.ID.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: SessionInput.Admitted }),
         error: [ConflictError, SessionNotFoundError],
@@ -300,7 +297,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           OpenApi.annotations({
             identifier: "v2.session.prompt",
             summary: "Send message",
-            description: "Durably admit one session input and schedule execution unless resume is false. A targetRunID pins steer input to the current local run without starting a new run.",
+            description: "Durably admit one session input and schedule agent-loop execution unless resume is false.",
           }),
         ),
     )
@@ -381,7 +378,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         payload: Schema.Struct({
           id: Event.ID.pipe(Schema.optional),
           skill: Schema.String.check(Schema.isMinLength(1)),
-          selection: Skill.Selection.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
         }),
         success: HttpApiSchema.NoContent,

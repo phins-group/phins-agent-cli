@@ -91,7 +91,6 @@ export function fixture(budget?: NonNullable<Config.Info["run_budget"]>) {
     Layer.mock(AgentRegistry.Service, {
       select: () => Effect.succeed({ id: agent.id, info: agent }),
       resolve: () => Effect.succeed(agent),
-      get: () => Effect.succeed(undefined),
     }),
     Layer.mock(Config.Service, { entries: () => Effect.succeed(budget
       ? [new Config.Document({ type: "document", info: new Config.Info({ run_budget: budget }) })] : []) }),

@@ -20,7 +20,6 @@ import { SessionInput } from "../input/inbox"
 import { SessionInputOrigin } from "../input/origin"
 import { SessionMessage } from "../messages/service"
 import { Prompt } from "../../contracts/session/prompt"
-import type { Skill } from "../../contracts/agents/skill"
 import { OperationConflictError, OperationFailedError, OperationUnavailableError } from "./errors"
 import { Session as SessionSchema } from "../../contracts/session/info"
 import { SessionStore } from "../store"
@@ -41,7 +40,6 @@ export type SkillInput = {
   readonly id?: EventBus.ID
   readonly sessionID: SessionSchema.ID
   readonly skill: string
-  readonly selection?: Skill.Selection
   readonly resume?: boolean
 }
 
@@ -207,9 +205,7 @@ export const layer = Layer.effect(
         const session = yield* get(input.sessionID)
         const id = input.id ?? EventBus.ID.create()
         const recordedID = messageID(id)
-        const selection = input.selection
-        const identity = selection ? ` (${selection.sourceID}:${selection.fingerprint})` : ""
-        const prefix = `Use skill ${JSON.stringify(input.skill)}${identity}.\n\n`
+        const prefix = `Use skill ${JSON.stringify(input.skill)}.\n\n`
         const existing = yield* SessionInput.find(db, recordedID)
         if (existing) {
           if (
@@ -221,10 +217,7 @@ export const layer = Layer.effect(
           return
         }
         if (yield* store.message(recordedID)) return yield* new OperationConflictError({ id })
-        const available = yield* (selection && skills.inspect ? skills.inspect() : skills.list())
-        const skill = available.find((item) => item.name === input.skill && (!selection ||
-          (item.inspection?.active && item.inspection.executable && item.inspection.status !== "invalid" &&
-            item.inspection.sourceID === selection.sourceID && item.inspection.fingerprint === selection.fingerprint)))
+        const skill = (yield* skills.list()).find((item) => item.name === input.skill)
         if (!skill) return yield* new OperationFailedError({ operation: "skill", message: `Skill not found: ${input.skill}` })
         const agent = yield* agents.select(session.agent)
         yield* permission.assert({

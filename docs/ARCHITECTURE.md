@@ -8,7 +8,7 @@ flowchart LR
   U[Developer request] --> T[CLI or TUI]
   T --> E[Engine session and plan]
   E --> C[Selected repository context]
-  C --> M[Model provider, default MiniMax M3 on Nebius]
+  C --> M[NVIDIA Nemotron on Nebius Token Factory]
   M --> P[Tool permissions and launcher policy]
   P --> R[Read / search / edit / command]
   R --> V[Tests and failure analysis]
@@ -35,9 +35,8 @@ Repository tools select context and bound results. Provider usage feeds visible
 token/context and estimated cost. Persistent sessions resume work; estimates do
 not replace billing.
 
-Providers use the OpenAI Chat Completions, OpenAI Responses or Anthropic Messages
-route; `configs/providers.json` lists supported ones. The default is
-`MiniMaxAI/MiniMax-M3` on Nebius Token Factory; it reasons and chooses tools in the core loop.
+Nebius Token Factory uses the existing OpenAI-compatible route. The demo selects
+`nvidia/nemotron-3-super-120b-a12b`; it reasons and chooses tools in the core loop.
 Keys come from masked setup or private environment configuration. Transport
 handles timeouts, bounded retries and rate limits. Actual availability and success
 still need current live evidence.

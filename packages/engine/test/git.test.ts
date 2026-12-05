@@ -1220,12 +1220,11 @@ describe("Git trees", () => {
           expect(result.bytes).toBeGreaterThan(0)
           expect(yield* read(path.join(destination, "tracked.filtered"))).toBe("snapshot bytes\n")
           expect(yield* read(path.join(destination, "empty-parent", "file.txt"))).toBe("nested\n")
-          // Windows has no POSIX mode bits to check.
-          if (process.platform !== "win32") {
-            expect((yield* Effect.promise(() => fs.stat(destination))).mode & 0o777).toBe(0o700)
-            expect((yield* Effect.promise(() => fs.stat(path.join(destination, "empty-parent")))).mode & 0o777).toBe(0o700)
-            expect((yield* Effect.promise(() => fs.stat(path.join(destination, "script.sh")))).mode & 0o111).toBe(0o111)
-          }
+          expect((yield* Effect.promise(() => fs.stat(destination))).mode & 0o777).toBe(0o700)
+          expect((yield* Effect.promise(() => fs.stat(path.join(destination, "empty-parent")))).mode & 0o777).toBe(
+            0o700,
+          )
+          expect((yield* Effect.promise(() => fs.stat(path.join(destination, "script.sh")))).mode & 0o111).toBe(0o111)
           expect(yield* Effect.promise(() => fs.readdir(destination))).not.toContain(".git")
           expect(yield* read(path.join(project, "tracked.filtered"))).toBe("worktree changed\n")
           expect((yield* Effect.promise(() => fs.readFile(path.join(storage, "index")))).equals(indexBefore)).toBe(true)
